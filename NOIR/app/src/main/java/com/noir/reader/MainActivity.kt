@@ -60,6 +60,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -395,7 +396,7 @@ private fun NoirApp() {
     }
     var introSound by remember { mutableStateOf(prefs.getBoolean("intro_sound", true)) }
     var launchIntro by remember { mutableStateOf(prefs.getBoolean("launch_intro", true)) }
-    var introStyle by remember { mutableStateOf(prefs.getString("intro_style", null) ?: if (prefs.getBoolean("intro_aether", true)) "panels" else "glow") }
+    var introStyle by remember { mutableStateOf(prefs.getString("intro_style", null) ?: "eyes") }
     var matureContentEnabled by remember { mutableStateOf(prefs.getBoolean("mature_content_18_plus", false)) }
     SideEffect { MatureContentAccess.enabled = matureContentEnabled }
     var showAbout by remember { mutableStateOf(false) }
@@ -562,6 +563,12 @@ private fun NoirApp() {
         bookmarkedChapterKeys.forEach { stored.put(it) }
         prefs.edit().putString("bookmarked_chapters", stored.toString()).apply()
     }
+    val readChapterKeys = remember {
+        mutableStateListOf<String>().apply {
+            runCatching { val a = JSONArray(prefs.getString("read_chapters", "[]")); for (i in 0 until a.length()) add(a.getString(i)) }
+        }
+    }
+    LaunchedEffect(readChapterKeys.toList()) { prefs.edit().putString("read_chapters", JSONArray(readChapterKeys.toList()).toString()).apply() }
     val readingProgress = remember {
         mutableStateMapOf<String, Int>().apply {
             runCatching {
@@ -986,6 +993,10 @@ private fun NoirApp() {
                     onProgress = { page ->
                         val activeChapter = selectedChapter
                         if (activeChapter != null) readingProgress[activeChapter.id] = page
+                        if (activeChapter != null && pages.isNotEmpty() && page >= pages.lastIndex - pages.size / 10) {
+                            val readKey = "${selected?.sourceId}:${activeChapter.id}"
+                            if (readKey !in readChapterKeys) readChapterKeys.add(readKey)
+                        }
                         selected?.let { series ->
                             if (pages.isNotEmpty() && activeChapter != null) {
                                 val key = "${series.sourceId}:${series.id}"
@@ -1022,6 +1033,11 @@ private fun NoirApp() {
                     downloadingChapterKey, downloadProgress,
                     readingHistory["${selected!!.sourceId}:${selected!!.id}"], loading, error,
                     onRefreshChapters = refreshChapters,
+                    readChapterKeys = readChapterKeys.toSet(),
+                    onToggleChapterRead = { chapter ->
+                        val readKey = "${selected?.sourceId}:${chapter.id}"
+                        if (readKey in readChapterKeys) readChapterKeys.remove(readKey) else readChapterKeys.add(readKey)
+                    },
                     onBack = { goBack() },
                     onGenreClick = { genre ->
                         incomingGenre = genre
@@ -1212,7 +1228,8 @@ private fun NoirApp() {
                 when (introStyle) {
                     "horizon" -> HorizonIntro(introSound, finishIntro)
                     "glow" -> IntroOverlay(introSound, finishIntro)
-                    else -> PanelsIntro(introSound, finishIntro)
+                    "panels" -> PanelsIntro(introSound, finishIntro)
+                    else -> EyesIntro(introSound, finishIntro)
                 }
             }
             if (showWelcome && !showIntro) NoirWelcomeWalkthrough(
@@ -2905,8 +2922,8 @@ private fun ProfileScreen(introSound: Boolean, launchIntro: Boolean, matureConte
             Text("Intro style", color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text("Choose how NOIR opens", color = Muted, fontSize = 10.sp)
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("panels" to "Manga page", "horizon" to "Horizon", "glow" to "Glow sheet").forEach { (key, label) ->
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("eyes" to "Cinematic", "panels" to "Manga page", "horizon" to "Horizon", "glow" to "Glow sheet").forEach { (key, label) ->
                     NoirChip(label, introStyle == key, { onIntroStyle(key) })
                 }
             }
@@ -3079,8 +3096,11 @@ private fun DetailScreen(
     onBack: () -> Unit, onSave: () -> Unit, onToggleChapterBookmark: (Chapter) -> Unit,
     onChapter: (Chapter) -> Unit, onDownloadChapter: (Chapter) -> Unit,
     onDeleteDownload: (Chapter) -> Unit,
-    onGenreClick: (String) -> Unit = {}
+    onGenreClick: (String) -> Unit = {},
+    readChapterKeys: Set<String> = emptySet(),
+    onToggleChapterRead: (Chapter) -> Unit = {}
 ) {
+    var statusFilter by remember(series.id) { mutableStateOf("ALL") }
     var pendingDelete by remember(series.id) { mutableStateOf<Chapter?>(null) }
     pendingDelete?.let { target ->
         AlertDialog(
@@ -3099,8 +3119,13 @@ private fun DetailScreen(
     var showBookmarkedOnly by remember(series.id) { mutableStateOf(false) }
     val bookmarkedCount = chapters.count { "${series.sourceId}:${it.id}" in bookmarkedChapterKeys }
     val availableChapterLanguages = remember(chapters) { chapters.map { it.language }.filter { it.isNotBlank() }.distinct().sorted() }
-    val visibleChapters = remember(chapters, chapterQuery, chapterLanguage, chapterSort, showBookmarkedOnly, bookmarkedChapterKeys) {
+    val readCount = chapters.count { "${series.sourceId}:${it.id}" in readChapterKeys }
+    val visibleChapters = remember(chapters, chapterQuery, chapterLanguage, chapterSort, showBookmarkedOnly, bookmarkedChapterKeys, statusFilter, readChapterKeys, downloadedChapterKeys) {
         val matching = chapters.filter { chapter ->
+            (statusFilter == "ALL" ||
+                (statusFilter == "READ" && "${series.sourceId}:${chapter.id}" in readChapterKeys) ||
+                (statusFilter == "UNREAD" && "${series.sourceId}:${chapter.id}" !in readChapterKeys) ||
+                (statusFilter == "DOWNLOADED" && OfflineChapterStore.key(series, chapter) in downloadedChapterKeys)) &&
             (!showBookmarkedOnly || "${series.sourceId}:${chapter.id}" in bookmarkedChapterKeys) &&
                 (chapterLanguage == "ALL" || chapter.language.equals(chapterLanguage, ignoreCase = true)) &&
                 (chapterQuery.isBlank() || chapter.name.contains(chapterQuery, ignoreCase = true) ||
@@ -3361,6 +3386,19 @@ private fun DetailScreen(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("SHOW", color = Muted, fontSize = 8.sp, letterSpacing = 1.sp)
+                        Spacer(Modifier.width(9.dp))
+                        listOf("ALL" to "All", "UNREAD" to "Unread", "READ" to "Read · $readCount", "DOWNLOADED" to "Downloaded").forEach { (mode, label) ->
+                            val active = statusFilter == mode
+                            Box(Modifier.padding(end = 6.dp).clip(RoundedCornerShape(20.dp))
+                                .background(if (active) Color(0xFF342B3D) else Color(0xFF151419))
+                                .border(1.dp, if (active) Color(0xFF665572) else Color(0xFF302C35), RoundedCornerShape(20.dp))
+                                .clickable { statusFilter = mode }.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                Text(label.uppercase(), color = if (active) Color(0xFFE4D8F0) else Muted, fontSize = 7.sp, letterSpacing = .5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.clip(RoundedCornerShape(20.dp))
                             .background(if (showBookmarkedOnly) Color(0xFF342B3D) else Color(0xFF151419))
                             .border(1.dp, if (showBookmarkedOnly) Color(0xFF665572) else Color(0xFF302C35), RoundedCornerShape(20.dp))
@@ -3396,8 +3434,10 @@ private fun DetailScreen(
                 }
             }
             items(visibleChapters, key = { it.id }) { chapter ->
+                val isRead = "${series.sourceId}:${chapter.id}" in readChapterKeys
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp)
+                        .graphicsLayer { alpha = if (isRead) 0.5f else 1f }
                         .clip(RoundedCornerShape(17.dp))
                         .background(Brush.linearGradient(listOf(Color(0xFF201D25), Color(0xFF141316))))
                         .border(1.dp, Color(0xFF302B35), RoundedCornerShape(17.dp))
@@ -3407,14 +3447,14 @@ private fun DetailScreen(
                 ) {
                     Box(
                         Modifier.size(39.dp).clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF30283A)),
+                            .background(Color(0xFF30283A)).clickable { onToggleChapterRead(chapter) },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.MenuBook, null, tint = Color(0xFFD6C5F2), modifier = Modifier.size(18.dp))
+                        Icon(if (isRead) Icons.Rounded.CheckCircle else Icons.Rounded.MenuBook, null, tint = if (isRead) Color(0xFF8E8A96) else Color(0xFFD6C5F2), modifier = Modifier.size(18.dp))
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(chapter.name, color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(chapter.name, color = if (isRead) Color(0xFF9B97A3) else White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(5.dp))
                         Text(
                             "${chapter.language.uppercase()}  ·  ${series.sourceName.uppercase()}",
@@ -4539,6 +4579,7 @@ private fun SourceBrowseScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LibraryScreen(
     items: List<Series>,
@@ -4556,6 +4597,7 @@ private fun LibraryScreen(
 ) {
     val categoryOptions = listOf("All", "Reading", "Plan to read", "Completed", "On hold", "Dropped") + customCategories
     val libContext = LocalContext.current
+    val libPrefs = remember { libContext.getSharedPreferences("noir_preferences", Context.MODE_PRIVATE) }
     val libScope = rememberCoroutineScope()
     var showNewCategory by remember { mutableStateOf(false) }
     var newCategoryName by remember { mutableStateOf("") }
@@ -4564,6 +4606,13 @@ private fun LibraryScreen(
     var linkTarget by remember { mutableStateOf<Series?>(null) }
     var linkText by remember { mutableStateOf("") }
     var pickTarget by remember { mutableStateOf<Series?>(null) }
+    var menuFor by remember { mutableStateOf<Series?>(null) }
+    var viewMode by remember { mutableStateOf(libPrefs.getString("library_view", "Grid") ?: "Grid") }
+    var searching by remember { mutableStateOf(false) }
+    var searchText by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("All") }
+    var selectedSort by remember { mutableStateOf("Recently added") }
+    var showSortMenu by remember { mutableStateOf(false) }
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val target = pickTarget
         if (uri != null && target != null) {
@@ -4582,204 +4631,128 @@ private fun LibraryScreen(
         if (bestWidth > currentWidth * 1.15f) { CoverOverrides.set(key, best); return true }
         return false
     }
-    var selectedCategory by remember { mutableStateOf("All") }
-    var selectedSort by remember { mutableStateOf("Recently added") }
-    var showSortMenu by remember { mutableStateOf(false) }
-    val filtered = remember(items, categories, selectedCategory, selectedSort, progressBySeries) {
-        val categoryItems = if (selectedCategory == "All") items
-            else items.filter { (categories["${it.sourceId}:${it.id}"] ?: "Reading") == selectedCategory }
+    fun categoryOf(series: Series) = categories["${series.sourceId}:${series.id}"] ?: "Reading"
+    val filtered = remember(items, categories, selectedCategory, selectedSort, progressBySeries, searchText) {
+        val byCategory = if (selectedCategory == "All") items else items.filter { categoryOf(it) == selectedCategory }
+        val bySearch = if (searchText.isBlank()) byCategory else byCategory.filter { it.title.contains(searchText, ignoreCase = true) }
         when (selectedSort) {
-            "Title A–Z" -> categoryItems.sortedBy { it.title.lowercase() }
-            "Most progress" -> categoryItems.sortedByDescending { progressBySeries["${it.sourceId}:${it.id}"] ?: 0f }
-            "Least progress" -> categoryItems.sortedBy { progressBySeries["${it.sourceId}:${it.id}"] ?: 0f }
-            else -> categoryItems
+            "Title A–Z" -> bySearch.sortedBy { it.title.lowercase() }
+            "Most progress" -> bySearch.sortedByDescending { progressBySeries["${it.sourceId}:${it.id}"] ?: 0f }
+            "Least progress" -> bySearch.sortedBy { progressBySeries["${it.sourceId}:${it.id}"] ?: 0f }
+            else -> bySearch
         }
     }
+    val span = androidx.compose.foundation.lazy.grid.GridItemSpan(3)
+    val accent = Color(0xFFD6C5F2)
+
+    @Composable
+    fun ItemMenu(series: Series) {
+        DropdownMenu(expanded = menuFor == series, onDismissRequest = { menuFor = null }, containerColor = Panel) {
+            Text("MOVE TO", color = Muted, fontSize = 8.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            categoryOptions.filter { it != "All" }.forEach { category ->
+                DropdownMenuItem(
+                    text = { Text(category, color = if (categoryOf(series) == category) accent else White, fontSize = 13.sp) },
+                    onClick = { onCategoryChange(series, category); menuFor = null }
+                )
+            }
+            Text("COVER", color = Muted, fontSize = 8.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            DropdownMenuItem(text = { Text("Find best quality", color = White, fontSize = 13.sp) }, onClick = {
+                menuFor = null
+                libScope.launch {
+                    val ok = improveCover(series, true)
+                    android.widget.Toast.makeText(libContext, if (ok) "Better cover applied" else "No better cover found", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            })
+            DropdownMenuItem(text = { Text("Pick from gallery", color = White, fontSize = 13.sp) }, onClick = { menuFor = null; pickTarget = series; coverPicker.launch(arrayOf("image/*")) })
+            DropdownMenuItem(text = { Text("Paste image link", color = White, fontSize = 13.sp) }, onClick = { menuFor = null; linkText = ""; linkTarget = series })
+            DropdownMenuItem(text = { Text("Reset to original", color = White, fontSize = 13.sp) }, onClick = { menuFor = null; CoverOverrides.set(CoverOverrides.key(series), null) })
+        }
+    }
+
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
-            Spacer(Modifier.height(24.dp))
-            Text("YOUR COLLECTION", color = Muted, fontSize = 9.sp, letterSpacing = 2.sp)
-            Text("Library", color = White, fontSize = 34.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(5.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${items.size} SAVED TITLES", color = Color(0xFFB8A9D0), fontSize = 8.sp, letterSpacing = 1.5.sp)
-                Spacer(Modifier.weight(1f))
-                Box {
-                    Text("SORT  ·  ${selectedSort.uppercase()}  ▾", color = Color(0xFFD6C5F2), fontSize = 7.sp,
-                        letterSpacing = .7.sp, modifier = Modifier.clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF19171E)).clickable { showSortMenu = true }
-                            .padding(horizontal = 10.dp, vertical = 7.dp))
-                    DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }, containerColor = Panel) {
-                        listOf("Recently added", "Title A–Z", "Most progress", "Least progress").forEach { sort ->
-                            DropdownMenuItem(
-                                text = { Text(sort, color = if (selectedSort == sort) Color(0xFFD6C5F2) else White) },
-                                onClick = { selectedSort = sort; showSortMenu = false }
-                            )
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item(span = { span }, key = "lib-header") {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("YOUR COLLECTION", color = Muted, fontSize = 9.sp, letterSpacing = 2.sp)
+                            Text("Library", color = White, fontSize = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.8).sp)
+                        }
+                        Box(Modifier.clip(CircleShape).background(Color(0xFF1B1822)).border(1.dp, Color(0xFF332D3D), CircleShape)
+                            .clickable { searching = !searching; if (!searching) searchText = "" }.size(40.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Search, "Search library", tint = if (searching) accent else Silver, modifier = Modifier.size(19.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box(Modifier.clip(CircleShape).background(Color(0xFF1B1822)).border(1.dp, Color(0xFF332D3D), CircleShape)
+                            .clickable { viewMode = if (viewMode == "Grid") "List" else "Grid"; libPrefs.edit().putString("library_view", viewMode).apply() }
+                            .size(40.dp), contentAlignment = Alignment.Center) {
+                            Text(if (viewMode == "Grid") "☰" else "▦", color = Silver, fontSize = 16.sp)
                         }
                     }
-                }
-            }
-            Spacer(Modifier.height(15.dp))
-            val trackedTitles = readingHistory.size
-            val averageProgress = if (progressBySeries.isEmpty()) 0 else
-                (progressBySeries.values.average().coerceIn(0.0, 1.0) * 100).toInt()
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF211B29), Color(0xFF141217))))
-                    .border(1.dp, Color(0xFF3A3042), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 15.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("YOUR READING PULSE", color = Color(0xFFBDA8D2), fontSize = 7.sp, letterSpacing = 1.5.sp)
-                    Text("$trackedTitles stories in progress", color = White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Your progress, gathered in one place", color = Muted, fontSize = 9.sp)
-                }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("$averageProgress%", color = Color(0xFFE7D9F2), fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                    Text("AVG. PROGRESS", color = Muted, fontSize = 7.sp, letterSpacing = .8.sp)
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(end = 8.dp)) {
-                items(categoryOptions) { category ->
-                    val count = when (category) {
-                        "All" -> items.size
-                        "Reading" -> items.count { (categories["${it.sourceId}:${it.id}"] ?: "Reading") == category }
-                        else -> items.count { categories["${it.sourceId}:${it.id}"] == category }
-                    }
-                    Box(
-                        Modifier.clip(RoundedCornerShape(24.dp))
-                            .background(if (selectedCategory == category) Color(0xFFE7DCEC) else Panel)
-                            .clickable { selectedCategory = category }
-                            .padding(horizontal = 13.dp, vertical = 9.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("$category  $count", color = if (selectedCategory == category) Color(0xFF211B27) else Silver, fontSize = 9.sp, fontWeight = FontWeight.Medium)
-                            if (category in customCategories && selectedCategory == category) {
-                                Text("  ✕", color = Color(0xFF211B27), fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clickable { categoryToDelete = category })
-                            }
-                        }
-                    }
-                }
-                item {
-                    Box(Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF241D31)).clickable { newCategoryName = ""; showNewCategory = true }
-                        .padding(horizontal = 13.dp, vertical = 9.dp)) { Text("+ New", color = Color(0xFFD6C5F2), fontSize = 9.sp, fontWeight = FontWeight.Medium) }
-                }
-                item {
-                    Box(Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF241D31))
-                        .clickable {
-                            if (!improving && items.isNotEmpty()) libScope.launch {
-                                improving = true
-                                var improved = 0
-                                try { items.forEach { if (improveCover(it, false)) improved++ } } finally { improving = false }
-                                android.widget.Toast.makeText(libContext, if (improved > 0) "Better covers found for $improved titles" else "No better covers found", android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        .padding(horizontal = 13.dp, vertical = 9.dp)) { Text(if (improving) "Finding covers…" else "Improve covers", color = Color(0xFFD6C5F2), fontSize = 9.sp, fontWeight = FontWeight.Medium) }
-                }
-            }
-            if (showNewCategory) AlertDialog(
-                onDismissRequest = { showNewCategory = false },
-                title = { Text("New category") },
-                text = { OutlinedTextField(newCategoryName, { newCategoryName = it.take(24) }, singleLine = true, placeholder = { Text("e.g. Favourites") }) },
-                confirmButton = { TextButton(onClick = { onAddCategory(newCategoryName); showNewCategory = false }) { Text("Create") } },
-                dismissButton = { TextButton(onClick = { showNewCategory = false }) { Text("Cancel") } }
-            )
-            categoryToDelete?.let { name ->
-                AlertDialog(
-                    onDismissRequest = { categoryToDelete = null },
-                    title = { Text("Delete \"$name\"?") },
-                    text = { Text("Titles in it go back to Reading. Nothing is removed from your library.") },
-                    confirmButton = { TextButton(onClick = { onRemoveCategory(name); if (selectedCategory == name) selectedCategory = "All"; categoryToDelete = null }) { Text("Delete") } },
-                    dismissButton = { TextButton(onClick = { categoryToDelete = null }) { Text("Cancel") } }
-                )
-            }
-            linkTarget?.let { target ->
-                AlertDialog(
-                    onDismissRequest = { linkTarget = null },
-                    title = { Text("Cover image link") },
-                    text = { OutlinedTextField(linkText, { linkText = it }, singleLine = true, placeholder = { Text("https://…") }) },
-                    confirmButton = { TextButton(onClick = { if (linkText.startsWith("http")) CoverOverrides.set(CoverOverrides.key(target), linkText.trim()); linkTarget = null }) { Text("Use") } },
-                    dismissButton = { TextButton(onClick = { linkTarget = null }) { Text("Cancel") } }
-                )
-            }
-            Spacer(Modifier.height(16.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-                if (selectedCategory == "All" && recent.isNotEmpty()) {
-                    item { Text("PICK UP WHERE YOU LEFT OFF", color = Color(0xFFD6C5F2), fontSize = 8.sp, letterSpacing = 1.7.sp, fontWeight = FontWeight.Bold) }
-                    items(recent.take(8), key = { "recent-${it.sourceId}-${it.id}" }) { series ->
-                        val history = readingHistory["${series.sourceId}:${series.id}"]
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFF17151C))
-                            .clickable { if (history != null) onResume(series) else onOpen(series) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(54.dp, 68.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF28232F))) {
-                                SeriesCover(series, Modifier.fillMaxSize())
-                                CoverProgressOverlay(progressBySeries["${series.sourceId}:${series.id}"] ?: 0f, Modifier.align(Alignment.BottomCenter))
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(series.title, color = White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Spacer(Modifier.height(4.dp))
-                                Text(series.sourceName.uppercase(), color = Muted, fontSize = 8.sp, letterSpacing = 1.sp)
-                                Spacer(Modifier.height(5.dp))
-                                if (history != null) {
-                                    Text(history.chapterName, color = Color(0xFFE1D5EE), fontSize = 9.sp, fontWeight = FontWeight.Medium,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("PAGE ${history.pageNumber} / ${history.pageCount}", color = Muted, fontSize = 8.sp, letterSpacing = .7.sp)
-                                    Spacer(Modifier.height(5.dp))
-                                    Text("CONTINUE READING  ↗", color = Color(0xFFD6C5F2), fontSize = 8.sp, letterSpacing = .8.sp, fontWeight = FontWeight.Bold)
-                                } else {
-                                    Spacer(Modifier.height(7.dp))
-                                    Text("OPEN SERIES  ↗", color = Color(0xFFD6C5F2), fontSize = 8.sp, letterSpacing = 1.sp)
-                                }
-                            }
-                            Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
-                        }
-                    }
-                    item { Spacer(Modifier.height(7.dp)); Text("SAVED COLLECTION", color = Color(0xFFD6C5F2), fontSize = 8.sp, letterSpacing = 1.7.sp, fontWeight = FontWeight.Bold) }
-                }
-                if (filtered.isEmpty()) {
-                    item {
-                        EmptyState(
-                            if (items.isEmpty()) "Your library is waiting" else "Nothing in $selectedCategory",
-                            if (items.isEmpty()) "Save a series to keep it in your collection." else "Change a title's category or choose another filter."
+                    if (searching) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            searchText, { searchText = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("Search your library…", color = Muted) }, shape = RoundedCornerShape(16.dp)
                         )
                     }
-                } else {
-                    items(filtered, key = { "saved-${it.sourceId}-${it.id}" }) { series ->
-                        Column(Modifier.fillMaxWidth()) {
-                            SeriesRow(series, progressBySeries["${series.sourceId}:${series.id}"] ?: 0f) { onOpen(series) }
-                            var expanded by remember(series.id, series.sourceId) { mutableStateOf(false) }
-                            Row(Modifier.fillMaxWidth().padding(start = 10.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(categories["${series.sourceId}:${series.id}"] ?: "Reading", color = Color(0xFFD6C5F2), fontSize = 8.sp, letterSpacing = .8.sp)
-                                Spacer(Modifier.weight(1f))
-                                var coverMenu by remember(series.id, series.sourceId) { mutableStateOf(false) }
-                                Box {
-                                    Text("COVER  ▾", color = Muted, fontSize = 8.sp, modifier = Modifier.clickable { coverMenu = true }.padding(7.dp))
-                                    DropdownMenu(expanded = coverMenu, onDismissRequest = { coverMenu = false }, containerColor = Panel) {
-                                        DropdownMenuItem(text = { Text("Find best quality", color = White) }, onClick = {
-                                            coverMenu = false
-                                            libScope.launch {
-                                                val ok = improveCover(series, true)
-                                                android.widget.Toast.makeText(libContext, if (ok) "Better cover applied" else "No better cover found", android.widget.Toast.LENGTH_SHORT).show()
-                                            }
-                                        })
-                                        DropdownMenuItem(text = { Text("Pick from gallery", color = White) }, onClick = { coverMenu = false; pickTarget = series; coverPicker.launch(arrayOf("image/*")) })
-                                        DropdownMenuItem(text = { Text("Paste image link", color = White) }, onClick = { coverMenu = false; linkText = ""; linkTarget = series })
-                                        DropdownMenuItem(text = { Text("Reset to original", color = White) }, onClick = { coverMenu = false; CoverOverrides.set(CoverOverrides.key(series), null) })
+                    Spacer(Modifier.height(12.dp))
+                    val reading = items.count { categoryOf(it) == "Reading" }
+                    val finished = items.count { categoryOf(it) == "Completed" }
+                    val average = if (progressBySeries.isEmpty()) 0 else (progressBySeries.values.average().coerceIn(0.0, 1.0) * 100).toInt()
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                            .background(Brush.linearGradient(listOf(Color(0xFF241C30), Color(0xFF121016))))
+                            .border(1.dp, Color(0xFF3A3042), RoundedCornerShape(20.dp)).padding(vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        listOf(items.size.toString() to "SAVED", reading.toString() to "READING", finished.toString() to "DONE", "$average%" to "AVG").forEach { (value, label) ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(value, color = White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                                Text(label, color = Muted, fontSize = 7.sp, letterSpacing = 1.2.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            if (selectedCategory == "All" && !searching && recent.isNotEmpty()) {
+                item(span = { span }, key = "lib-continue") {
+                    Column {
+                        Text("CONTINUE READING", color = accent, fontSize = 9.sp, letterSpacing = 1.8.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(recent.take(8), key = { "continue-${it.sourceId}-${it.id}" }) { series ->
+                                val key = "${series.sourceId}:${series.id}"
+                                val history = readingHistory[key]
+                                val progress = progressBySeries[key] ?: 0f
+                                Row(
+                                    Modifier.width(290.dp).clip(RoundedCornerShape(22.dp))
+                                        .background(Brush.linearGradient(listOf(Color(0xFF241C30), Color(0xFF131116))))
+                                        .border(1.dp, Color(0xFF3A3042), RoundedCornerShape(22.dp))
+                                        .clickable { if (history != null) onResume(series) else onOpen(series) }.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(Modifier.size(70.dp, 98.dp).clip(RoundedCornerShape(13.dp)).background(Color(0xFF28232F))) {
+                                        SeriesCover(series, Modifier.fillMaxSize())
                                     }
-                                }
-                                Box {
-                                    Text("MOVE TO  ▾", color = Muted, fontSize = 8.sp, modifier = Modifier.clickable { expanded = true }.padding(7.dp))
-                                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = Panel) {
-                                        categoryOptions.filter { it != "All" }.forEach { category ->
-                                            DropdownMenuItem(
-                                                text = { Text(category, color = White) },
-                                                onClick = { onCategoryChange(series, category); expanded = false }
-                                            )
+                                    Spacer(Modifier.width(13.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(series.title, color = White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(history?.chapterName ?: series.sourceName, color = Color(0xFFE1D5EE), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (history != null) Text("PAGE ${history.pageNumber} / ${history.pageCount}", color = Muted, fontSize = 8.sp, letterSpacing = .8.sp)
+                                        Spacer(Modifier.height(9.dp))
+                                        Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x665D5665))) {
+                                            Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).fillMaxHeight().background(accent))
                                         }
+                                        Spacer(Modifier.height(9.dp))
+                                        Text(if (history != null) "RESUME  ↗" else "OPEN  ↗", color = accent, fontSize = 9.sp, letterSpacing = 1.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -4787,6 +4760,144 @@ private fun LibraryScreen(
                     }
                 }
             }
+            item(span = { span }, key = "lib-filters") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(categoryOptions) { category ->
+                            val count = when (category) {
+                                "All" -> items.size
+                                else -> items.count { categoryOf(it) == category }
+                            }
+                            val active = selectedCategory == category
+                            Box(
+                                Modifier.clip(RoundedCornerShape(24.dp))
+                                    .background(if (active) Color(0xFFE7DCEC) else Panel)
+                                    .clickable { selectedCategory = category }
+                                    .padding(horizontal = 13.dp, vertical = 9.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("$category  $count", color = if (active) Color(0xFF211B27) else Silver, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                                    if (category in customCategories && active) {
+                                        Text("  ✕", color = Color(0xFF211B27), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { categoryToDelete = category })
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            Box(Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF241D31)).clickable { newCategoryName = ""; showNewCategory = true }
+                                .padding(horizontal = 13.dp, vertical = 9.dp)) { Text("+ New", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Medium) }
+                        }
+                        item {
+                            Box(Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF241D31))
+                                .clickable {
+                                    if (!improving && items.isNotEmpty()) libScope.launch {
+                                        improving = true
+                                        var improved = 0
+                                        try { items.forEach { if (improveCover(it, false)) improved++ } } finally { improving = false }
+                                        android.widget.Toast.makeText(libContext, if (improved > 0) "Better covers found for $improved titles" else "No better covers found", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                .padding(horizontal = 13.dp, vertical = 9.dp)) { Text(if (improving) "Finding covers…" else "Improve covers", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Medium) }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${filtered.size} TITLES", color = Color(0xFFB8A9D0), fontSize = 9.sp, letterSpacing = 1.5.sp)
+                        Spacer(Modifier.weight(1f))
+                        Box {
+                            Text("SORT  ·  ${selectedSort.uppercase()}  ▾", color = accent, fontSize = 8.sp, letterSpacing = .7.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(18.dp)).background(Color(0xFF19171E)).clickable { showSortMenu = true }.padding(horizontal = 11.dp, vertical = 8.dp))
+                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }, containerColor = Panel) {
+                                listOf("Recently added", "Title A–Z", "Most progress", "Least progress").forEach { sort ->
+                                    DropdownMenuItem(text = { Text(sort, color = if (selectedSort == sort) accent else White) }, onClick = { selectedSort = sort; showSortMenu = false })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (filtered.isEmpty()) {
+                item(span = { span }, key = "lib-empty") {
+                    EmptyState(
+                        if (items.isEmpty()) "Your library is waiting" else if (searchText.isNotBlank()) "No matches" else "Nothing in $selectedCategory",
+                        if (items.isEmpty()) "Save a series to keep it in your collection." else "Change a title's category or choose another filter."
+                    )
+                }
+            } else if (viewMode == "Grid") {
+                items(filtered, key = { "grid-${it.sourceId}-${it.id}" }) { series ->
+                    val key = "${series.sourceId}:${series.id}"
+                    val category = categoryOf(series)
+                    Column(Modifier.fillMaxWidth().combinedClickable(onClick = { onOpen(series) }, onLongClick = { menuFor = series })) {
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(0.7f).clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF1A1820)).border(1.dp, Color(0xFF2E2935), RoundedCornerShape(14.dp))
+                        ) {
+                            SeriesCover(series, Modifier.fillMaxSize())
+                            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(54.dp)
+                                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9000000)))))
+                            if (category != "Reading") {
+                                Text(category.uppercase(), color = Color(0xFF1B1524), fontSize = 6.sp, fontWeight = FontWeight.Bold, letterSpacing = .6.sp, maxLines = 1,
+                                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(8.dp)).background(accent).padding(horizontal = 6.dp, vertical = 3.dp))
+                            }
+                            CoverProgressOverlay(progressBySeries[key] ?: 0f, Modifier.align(Alignment.BottomCenter))
+                            Box(Modifier.align(Alignment.TopEnd)) { ItemMenu(series) }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(series.title, color = White, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
+                    }
+                }
+            } else {
+                items(filtered, key = { "list-${it.sourceId}-${it.id}" }, span = { span }) { series ->
+                    val key = "${series.sourceId}:${series.id}"
+                    val progress = progressBySeries[key] ?: 0f
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF17151C))
+                            .border(1.dp, Color(0xFF2A2630), RoundedCornerShape(18.dp))
+                            .combinedClickable(onClick = { onOpen(series) }, onLongClick = { menuFor = series }).padding(11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.size(56.dp, 78.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFF28232F))) { SeriesCover(series, Modifier.fillMaxSize()) }
+                        Spacer(Modifier.width(13.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(series.title, color = White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(3.dp))
+                            Text("${series.sourceName.uppercase()}  ·  ${categoryOf(series).uppercase()}", color = Muted, fontSize = 8.sp, letterSpacing = .9.sp, maxLines = 1)
+                            Spacer(Modifier.height(9.dp))
+                            Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x665D5665))) {
+                                Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).fillMaxHeight().background(accent))
+                            }
+                        }
+                        Box {
+                            Text("⋯", color = Silver, fontSize = 22.sp, modifier = Modifier.clickable { menuFor = series }.padding(horizontal = 10.dp))
+                            ItemMenu(series)
+                        }
+                    }
+                }
+            }
+        }
+        if (showNewCategory) AlertDialog(
+            onDismissRequest = { showNewCategory = false },
+            title = { Text("New category") },
+            text = { OutlinedTextField(newCategoryName, { newCategoryName = it.take(24) }, singleLine = true, placeholder = { Text("e.g. Favourites") }) },
+            confirmButton = { TextButton(onClick = { onAddCategory(newCategoryName); showNewCategory = false }) { Text("Create") } },
+            dismissButton = { TextButton(onClick = { showNewCategory = false }) { Text("Cancel") } }
+        )
+        categoryToDelete?.let { name ->
+            AlertDialog(
+                onDismissRequest = { categoryToDelete = null },
+                title = { Text("Delete \"$name\"?") },
+                text = { Text("Titles in it go back to Reading. Nothing is removed from your library.") },
+                confirmButton = { TextButton(onClick = { onRemoveCategory(name); if (selectedCategory == name) selectedCategory = "All"; categoryToDelete = null }) { Text("Delete") } },
+                dismissButton = { TextButton(onClick = { categoryToDelete = null }) { Text("Cancel") } }
+            )
+        }
+        linkTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { linkTarget = null },
+                title = { Text("Cover image link") },
+                text = { OutlinedTextField(linkText, { linkText = it }, singleLine = true, placeholder = { Text("https://…") }) },
+                confirmButton = { TextButton(onClick = { if (linkText.startsWith("http")) CoverOverrides.set(CoverOverrides.key(target), linkText.trim()); linkTarget = null }) { Text("Use") } },
+                dismissButton = { TextButton(onClick = { linkTarget = null }) { Text("Cancel") } }
+            )
         }
         BottomNav("Library", onTab)
     }
@@ -5674,6 +5785,154 @@ private fun PanelsIntro(playSound: Boolean, onFinished: () -> Unit) {
                 val x = m.x + kotlin.math.sin((phase.value + m.phase) * tau) * 0.012f
                 val tw = 0.5f + 0.5f * kotlin.math.sin((phase.value * 3f + m.phase) * tau)
                 drawCircle(Color(0xFFD7CCFF).copy(alpha = 0.10f + 0.40f * tw), radius = m.size.dp.toPx() * 0.6f, center = Offset(x * size.width, y * size.height))
+            }
+        }
+    }
+}
+
+/** "Eyes in the dark": two violet eyes open in black, light blooms to reveal the NOIR cat, the wordmark tracks in, and the camera pushes into the app. */
+@Composable
+private fun EyesIntro(playSound: Boolean, onFinished: () -> Unit) {
+    val context = LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val overall = remember { Animatable(0f) }
+    val eyes = remember { Animatable(0f) }
+    val bloom = remember { Animatable(0f) }
+    val flash = remember { Animatable(0f) }
+    val ring = remember { Animatable(0f) }
+    val settle = remember { Animatable(0f) }
+    val word = remember { Animatable(0f) }
+    val tag = remember { Animatable(0f) }
+    val exit = remember { Animatable(0f) }
+    val loop = rememberInfiniteTransition(label = "eyes-loop")
+    val phase = loop.animateFloat(0f, 1f, infiniteRepeatable(tween(6000, easing = LinearEasing)), label = "eyes-phase")
+    val motes = remember {
+        val r = java.util.Random(51)
+        List(46) { MotePoint(r.nextFloat(), r.nextFloat(), 0.6f + r.nextFloat() * 1.5f, 0.35f + r.nextFloat() * 0.9f, r.nextFloat()) }
+    }
+
+    LaunchedEffect(Unit) {
+        var player: MediaPlayer? = null
+        try {
+            player = startIntroSound(context, playSound)
+            kotlinx.coroutines.coroutineScope {
+                launch { overall.animateTo(1f, tween(420)) }
+                launch { delay(380); eyes.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
+                launch {
+                    delay(1250)
+                    runCatching { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) }
+                    kotlinx.coroutines.coroutineScope {
+                        launch { flash.animateTo(1f, tween(80)); flash.animateTo(0f, tween(700)) }
+                        launch { ring.animateTo(1f, tween(1200, easing = LinearOutSlowInEasing)) }
+                        launch { bloom.animateTo(1f, tween(1100, easing = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f))) }
+                        launch { settle.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 180f)) }
+                    }
+                }
+                launch { delay(1500); word.animateTo(1f, tween(1100, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))) }
+                launch { delay(2150); tag.animateTo(1f, tween(750)) }
+                launch {
+                    delay(3550)
+                    kotlinx.coroutines.coroutineScope {
+                        launch { exit.animateTo(1f, tween(700, easing = CubicBezierEasing(0.5f, 0f, 0.8f, 0.4f))) }
+                        launch { overall.animateTo(0f, tween(700)) }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            player?.let { mp ->
+                runCatching { if (mp.isPlaying) mp.stop() }
+                runCatching { mp.release() }
+            }
+            onFinished()
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF010102)).graphicsLayer { alpha = overall.value }) {
+        val wPx = with(density) { maxWidth.toPx() }
+        val hPx = with(density) { maxHeight.toPx() }
+        val catSize = 236.dp
+        val catPx = with(density) { catSize.toPx() }
+        val catCenter = Offset(wPx / 2f, hPx * 0.40f)
+        val eyeCenter = Offset(catCenter.x, catCenter.y + catPx * 0.04f)
+
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                val z = 1f + 0.55f * exit.value * exit.value
+                scaleX = z
+                scaleY = z
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.42f)
+            }
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val violet = Color(0xFF6B3DF0)
+                drawCircle(
+                    Brush.radialGradient(listOf(violet.copy(alpha = 0.34f * bloom.value), Color.Transparent), center = catCenter, radius = size.width * 0.95f),
+                    radius = size.width * 0.95f, center = catCenter
+                )
+            }
+            Image(
+                painter = painterResource(R.drawable.mascot_sit), contentDescription = null, contentScale = ContentScale.Fit,
+                modifier = Modifier.size(catSize)
+                    .offset { IntOffset((catCenter.x - catPx / 2f).roundToInt(), (catCenter.y - catPx / 2f).roundToInt()) }
+                    .graphicsLayer {
+                        val sc = 0.94f + 0.06f * settle.value
+                        scaleX = sc
+                        scaleY = sc
+                        translationY = (1f - settle.value) * 10.dp.toPx() + kotlin.math.sin(phase.value * 2f * Math.PI.toFloat()) * 2.dp.toPx()
+                    }
+            )
+            // Darkness with a growing hole: first just the eyes, then the whole cat.
+            Canvas(Modifier.fillMaxSize()) {
+                val radius = (eyes.value * 46.dp.toPx() + bloom.value * size.width * 0.9f).coerceAtLeast(1f)
+                drawRect(
+                    Brush.radialGradient(
+                        colorStops = arrayOf(0f to Color.Transparent, 0.55f to Color.Transparent, 1f to Color(0xFF010102)),
+                        center = eyeCenter, radius = radius
+                    )
+                )
+                if (ring.value in 0.001f..0.999f) {
+                    drawCircle(Color(0xFFCDBBFF).copy(alpha = (1f - ring.value) * 0.6f), radius = ring.value * size.width * 1.1f, center = eyeCenter,
+                        style = Stroke(3.dp.toPx() * (1f - ring.value) + 1f))
+                }
+                if (flash.value > 0.001f) drawRect(Color.White, alpha = 0.14f * flash.value)
+            }
+            Column(
+                Modifier.fillMaxWidth().offset { IntOffset(0, (catCenter.y + catPx * 0.50f).roundToInt()) },
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                val sweep = -500f + word.value * 2200f
+                Text(
+                    "NOIR",
+                    modifier = Modifier.graphicsLayer {
+                        alpha = word.value
+                        val sc = 1.12f - 0.12f * word.value
+                        scaleX = sc
+                        scaleY = sc
+                    },
+                    style = androidx.compose.ui.text.TextStyle(
+                        brush = Brush.linearGradient(
+                            colorStops = arrayOf(0f to Color(0xFFB9ABEA), 0.5f to Color.White, 1f to Color(0xFFB9ABEA)),
+                            start = Offset(sweep, 0f), end = Offset(sweep + 520f, 0f)
+                        ),
+                        fontSize = 58.sp, fontWeight = FontWeight.Bold, letterSpacing = (34f - 22f * word.value).sp
+                    )
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "READ IN THE DARK", color = Color(0xFFC9BBEE), fontSize = 9.sp, letterSpacing = 4.sp,
+                    modifier = Modifier.graphicsLayer { alpha = tag.value; translationY = (1f - tag.value) * 8.dp.toPx() }
+                )
+            }
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val tau = 2f * Math.PI.toFloat()
+            motes.forEach { m ->
+                val y = (((m.y - phase.value * m.speed) % 1f) + 1f) % 1f
+                val x = m.x + kotlin.math.sin((phase.value + m.phase) * tau) * 0.012f
+                val tw = 0.5f + 0.5f * kotlin.math.sin((phase.value * 3f + m.phase) * tau)
+                drawCircle(Color(0xFFD7CCFF).copy(alpha = (0.08f + 0.38f * tw) * bloom.value), radius = m.size.dp.toPx() * 0.6f, center = Offset(x * size.width, y * size.height))
             }
         }
     }
