@@ -1034,6 +1034,20 @@ private fun NoirApp() {
                     readingHistory["${selected!!.sourceId}:${selected!!.id}"], loading, error,
                     onRefreshChapters = refreshChapters,
                     readChapterKeys = readChapterKeys.toSet(),
+                    categoryChoices = listOf("Favorites", "Reading", "Plan to read", "Completed", "On hold", "Dropped") + customCategories.filter { !it.equals("Favorites", true) },
+                    onSaveWithCategory = { category ->
+                        val clean = category.trim()
+                        val item = selected
+                        if (clean.isNotEmpty() && item != null) {
+                            val builtIn = listOf("reading", "plan to read", "completed", "on hold", "dropped", "all")
+                            val canonical = customCategories.firstOrNull { it.equals(clean, true) } ?: clean
+                            if (clean.lowercase() !in builtIn && customCategories.none { it.equals(clean, true) }) { customCategories.add(clean); saveCustomCategories() }
+                            val finalName = builtIn.indexOf(clean.lowercase()).let { i -> if (i in 0..4) listOf("Reading", "Plan to read", "Completed", "On hold", "Dropped")[i] else canonical }
+                            if (saved.none { it.id == item.id && it.sourceId == item.sourceId }) saved.add(item)
+                            val libraryKey = "${item.sourceId}:${item.id}"
+                            if (finalName == "Reading") libraryCategories.remove(libraryKey) else libraryCategories[libraryKey] = finalName
+                        }
+                    },
                     onToggleChapterRead = { chapter ->
                         val readKey = "${selected?.sourceId}:${chapter.id}"
                         if (readKey in readChapterKeys) readChapterKeys.remove(readKey) else readChapterKeys.add(readKey)
@@ -3098,8 +3112,36 @@ private fun DetailScreen(
     onDeleteDownload: (Chapter) -> Unit,
     onGenreClick: (String) -> Unit = {},
     readChapterKeys: Set<String> = emptySet(),
-    onToggleChapterRead: (Chapter) -> Unit = {}
+    onToggleChapterRead: (Chapter) -> Unit = {},
+    categoryChoices: List<String> = emptyList(),
+    onSaveWithCategory: (String) -> Unit = {}
 ) {
+    var showSaveDialog by remember(series.id) { mutableStateOf(false) }
+    var newSaveCategory by remember(series.id) { mutableStateOf("") }
+    if (showSaveDialog) AlertDialog(
+        onDismissRequest = { showSaveDialog = false },
+        title = { Text("Save to library") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Pick a category", color = Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                categoryChoices.forEach { choice ->
+                    Text(
+                        (if (choice == "Favorites") "★  " else "") + choice, color = if (choice == "Favorites") Color(0xFFD6C5F2) else White, fontSize = 15.sp,
+                        fontWeight = if (choice == "Favorites") FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onSaveWithCategory(choice); showSaveDialog = false }.padding(horizontal = 6.dp, vertical = 11.dp)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(newSaveCategory, { newSaveCategory = it.take(24) }, singleLine = true, label = { Text("Or make a new category") })
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = newSaveCategory.isNotBlank(), onClick = { onSaveWithCategory(newSaveCategory); newSaveCategory = ""; showSaveDialog = false }) { Text("Create & save") }
+        },
+        dismissButton = { TextButton(onClick = { showSaveDialog = false }) { Text("Cancel") } },
+        containerColor = Panel
+    )
     var statusFilter by remember(series.id) { mutableStateOf("ALL") }
     var pendingDelete by remember(series.id) { mutableStateOf<Chapter?>(null) }
     pendingDelete?.let { target ->
@@ -3162,7 +3204,7 @@ private fun DetailScreen(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = onSave) {
+            IconButton(onClick = { if (saved) onSave() else showSaveDialog = true }) {
                 Icon(if (saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder, null, tint = if (saved) Color(0xFFD6C5F2) else White)
             }
         }
