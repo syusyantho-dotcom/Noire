@@ -206,10 +206,11 @@ class MainActivity : ComponentActivity() {
         window.statusBarColor = android.graphics.Color.rgb(7, 7, 8)
         window.navigationBarColor = android.graphics.Color.rgb(7, 7, 8)
         SourceRegistry.initialize(applicationContext)
+        NoirPerf.apply(applicationContext)
         coil.Coil.setImageLoader(
             coil.ImageLoader.Builder(applicationContext)
                 .okHttpClient(NoirNetwork.client)
-                .memoryCache { coil.memory.MemoryCache.Builder(applicationContext).maxSizePercent(0.28).build() }
+                .memoryCache { coil.memory.MemoryCache.Builder(applicationContext).maxSizePercent(if (NoirPerf.lite) 0.16 else 0.28).build() }
                 .diskCache { coil.disk.DiskCache.Builder().directory(applicationContext.cacheDir.resolve("noir_images")).maxSizePercent(0.04).build() }
                 .respectCacheHeaders(false)
                 .crossfade(160)
@@ -563,6 +564,30 @@ private fun NoirApp() {
         bookmarkedChapterKeys.forEach { stored.put(it) }
         prefs.edit().putString("bookmarked_chapters", stored.toString()).apply()
     }
+    val newChapterCounts = remember { mutableStateMapOf<String, Int>() }
+    var radarChecked by remember { mutableStateOf(false) }
+    LaunchedEffect(tab, saved.size) {
+        if (tab != "Library" || radarChecked || saved.isEmpty()) return@LaunchedEffect
+        radarChecked = true
+        val gate = kotlinx.coroutines.sync.Semaphore(2)
+        val appContext = context.applicationContext
+        kotlinx.coroutines.supervisorScope {
+            saved.toList().take(if (NoirPerf.lite) 6 else 14).forEach { item ->
+                launch {
+                    gate.acquire()
+                    try {
+                        val known = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            OfflineChapterStore.cachedChapterList(appContext, item, OfflineChapterStore.listCacheFile(appContext, item)).size
+                        }
+                        if (known > 0) {
+                            val latest = SourceRegistry.byId(item.sourceId)?.chapters(item)?.size ?: known
+                            if (latest > known) newChapterCounts["${item.sourceId}:${item.id}"] = latest - known
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { } finally { gate.release() }
+                }
+            }
+        }
+    }
     val readChapterKeys = remember {
         mutableStateListOf<String>().apply {
             runCatching { val a = JSONArray(prefs.getString("read_chapters", "[]")); for (i in 0 until a.length()) add(a.getString(i)) }
@@ -752,9 +777,10 @@ private fun NoirApp() {
     // +1 = pushing deeper (detail/reader), -1 = going back, 0 = switching tabs.
     val animKey = if (selectedChapter != null) "reader:" + selected?.sourceId + ":" + selected?.id else routeKey
     val routeDirection = remember(animKey) { (routeDepth - depthHolder[0]).also { depthHolder[0] = routeDepth } }
-    val enter = remember(animKey) { Animatable(if (studioMotion) 0f else 1f) }
+    val routeMotion = studioMotion && !NoirPerf.lite
+    val enter = remember(animKey) { Animatable(if (routeMotion) 0f else 1f) }
     LaunchedEffect(animKey) {
-        if (studioMotion) enter.animateTo(1f, tween(if (enteringReader) 480 else 380, easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)))
+        if (routeMotion) enter.animateTo(1f, tween(if (enteringReader) 480 else 380, easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)))
     }
 
     var serverGenre by remember { mutableStateOf<String?>(null) }
@@ -855,9 +881,15 @@ private fun NoirApp() {
         chapters = emptyList()
         loading = true
         error = null
+        val appContext = context.applicationContext
+        val listCache = OfflineChapterStore.listCacheFile(appContext, item)
+        val shownFromCache = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { OfflineChapterStore.cachedChapterList(appContext, item, listCache) }
+        if (shownFromCache.isNotEmpty()) { chapters = shownFromCache; loading = false }
         try {
             val loaded = SourceRegistry.byId(item.sourceId)?.chapters(item).orEmpty()
             chapters = loaded
+            if (loaded.isNotEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { OfflineChapterStore.saveChapterList(appContext, item, loaded, listCache) }
+            newChapterCounts.remove("${item.sourceId}:${item.id}")
             SourceRegistry.byId(item.sourceId)?.cachedTags(item)?.takeIf { it.isNotEmpty() && item.tags.isEmpty() }?.let { learned ->
                 if (selected?.id == item.id && selected?.sourceId == item.sourceId) selected = selected!!.copy(tags = learned)
             }
@@ -871,7 +903,7 @@ private fun NoirApp() {
         catch (e: Exception) {
             // Offline: fall back to the saved chapter list so downloaded chapters still open.
             val cached = OfflineChapterStore.cachedChapterList(context.applicationContext, item)
-            if (cached.isNotEmpty()) chapters = cached else error = e.message ?: "Could not load chapters."
+            if (chapters.isNotEmpty()) { /* cached list already on screen */ } else if (cached.isNotEmpty()) chapters = cached else error = e.message ?: "Could not load chapters."
         }
         finally { loading = false }
     }
@@ -955,7 +987,7 @@ private fun NoirApp() {
                     clip = true
                     cameraDistance = 32f * density
                 }
-                rotationX = if (studioMotion && enteringReader) (1f - p) * 1.6f else 0f
+                rotationX = if (routeMotion && enteringReader) (1f - p) * 1.6f else 0f
             }) {
             key(routeKey) {
             when {
@@ -1115,6 +1147,7 @@ private fun NoirApp() {
                 tab == "Library" -> LibraryScreen(
                     saved.toList(), recentlyRead.toList(), libraryCategories.toMap(), seriesProgress.toMap(), readingHistory.toMap(),
                     customCategories = customCategories.toList(),
+                    newChapters = newChapterCounts.toMap(),
                     onAddCategory = { name ->
                         val clean = name.trim()
                         if (clean.isNotEmpty() && clean.length <= 24 && customCategories.none { it.equals(clean, true) } &&
@@ -1272,6 +1305,10 @@ private fun StarryNightBackdrop(modifier: Modifier = Modifier) {
             StarSpec(r.nextFloat(), r.nextFloat(), 0.5f + r.nextFloat() * 1.5f + if (r.nextInt(9) == 0) 1.4f else 0f,
                 r.nextFloat(), 6 + r.nextInt(14), 1 + r.nextInt(2), tints[r.nextInt(tints.size)])
         }
+    }
+    if (NoirPerf.lite) {
+        Box(modifier.background(Brush.verticalGradient(listOf(Color(0xFF0B0818), Color(0xFF151030), Color(0xFF060509)))))
+        return
     }
     val transition = rememberInfiniteTransition(label = "starry-night")
     val t = transition.animateFloat(0f, 1f, infiniteRepeatable(tween(48000, easing = LinearEasing)), label = "starry-t")
@@ -1625,8 +1662,7 @@ private fun CatalogueScreen(
     DisposableEffect(Unit) { onDispose { onServerGenre(null) } }
     val scrollPx = remember { derivedStateOf { if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else 100000f } }
     val scrolling = remember { derivedStateOf { listState.isScrollInProgress } }
-    val glowTransition = rememberInfiniteTransition(label = "discover-glow")
-    val glowProgress = glowTransition.animateFloat(
+    val glowProgress: State<Float> = if (NoirPerf.lite) remember { mutableStateOf(0f) } else rememberInfiniteTransition(label = "discover-glow").animateFloat(
         initialValue = 0f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(3600, easing = LinearEasing)), label = "discover-glow-progress"
     )
@@ -2109,12 +2145,12 @@ private fun HomeScreen(catalogue: List<Series>, loading: Boolean, error: String?
     val scrollPx by remember {
         derivedStateOf { if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else 100000f }
     }
-    val glowLoop = rememberInfiniteTransition(label = "home-glow")
-    val glowTravel by glowLoop.animateFloat(
+    val glowTravelState: State<Float> = if (NoirPerf.lite) remember { mutableStateOf(0f) } else rememberInfiniteTransition(label = "home-glow").animateFloat(
         initialValue = 0f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(7000, easing = LinearEasing)),
         label = "home-glow-progress"
     )
+    val glowTravel by glowTravelState
     val greeting = remember {
         when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
             in 5..11 -> "Good morning"
@@ -2932,6 +2968,22 @@ private fun ProfileScreen(introSound: Boolean, launchIntro: Boolean, matureConte
         }
         SettingSwitch("Intro sound", "Play the short chime when NOIR opens", introSound, onIntroSound)
         SettingSwitch("Launch intro", "Play the NOIR intro every time the app opens", launchIntro, onLaunchIntro)
+        var perfMode by remember { mutableStateOf(LocalContext.current.getSharedPreferences("noir_preferences", Context.MODE_PRIVATE).getString("perf_mode", "auto") ?: "auto") }
+        val perfContext = LocalContext.current
+        Column(Modifier.fillMaxWidth().padding(vertical = 9.dp)) {
+            Text("Performance", color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text("Lite turns off background animation and uses less memory. Reopen NOIR after changing.", color = Muted, fontSize = 10.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("auto" to "Auto", "lite" to "Lite", "full" to "Full").forEach { (key, label) ->
+                    NoirChip(label, perfMode == key, {
+                        perfMode = key
+                        perfContext.getSharedPreferences("noir_preferences", Context.MODE_PRIVATE).edit().putString("perf_mode", key).apply()
+                        NoirPerf.apply(perfContext)
+                    })
+                }
+            }
+        }
         Column(Modifier.fillMaxWidth().padding(vertical = 9.dp)) {
             Text("Intro style", color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text("Choose how NOIR opens", color = Muted, fontSize = 10.sp)
@@ -3555,6 +3607,7 @@ private object PageAspectCache {
 private fun readerPageRequest(context: Context, url: String, widthPx: Int): ImageRequest =
     ImageRequest.Builder(context).data(url)
         .size(coil.size.Size(coil.size.Dimension.Pixels(widthPx), coil.size.Dimension.Undefined))
+        .apply { if (NoirPerf.lite) bitmapConfig(android.graphics.Bitmap.Config.RGB_565) }
         .build()
 
 /** A longer, steadier glide after the finger lifts (exponential decay with reduced friction). */
@@ -3778,7 +3831,7 @@ private fun ReaderScreen(
             // This follows Kotatsu's page-loader approach: prepare nearby pages before
             // the user reaches them instead of making the scroll wait on network fetches.
             val widthPx = context.resources.displayMetrics.widthPixels
-            val ahead = if (isPaged) 3 else 4
+            val ahead = if (NoirPerf.lite) 2 else if (isPaged) 3 else 4
             val behind = 1
             val indices = buildList {
                 for (index in (currentPage + 1)..minOf(pages.lastIndex, currentPage + ahead)) add(index)
@@ -4630,6 +4683,7 @@ private fun LibraryScreen(
     progressBySeries: Map<String, Float>,
     readingHistory: Map<String, ReadingHistoryEntry>,
     customCategories: List<String> = emptyList(),
+    newChapters: Map<String, Int> = emptyMap(),
     onAddCategory: (String) -> Unit = {},
     onRemoveCategory: (String) -> Unit = {},
     onCategoryChange: (Series, String) -> Unit,
@@ -4881,6 +4935,10 @@ private fun LibraryScreen(
                                     modifier = Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(8.dp)).background(accent).padding(horizontal = 6.dp, vertical = 3.dp))
                             }
                             CoverProgressOverlay(progressBySeries[key] ?: 0f, Modifier.align(Alignment.BottomCenter))
+                            newChapters[key]?.let { fresh ->
+                                Text("+$fresh NEW", color = Color(0xFF1B1524), fontSize = 7.sp, fontWeight = FontWeight.Bold, letterSpacing = .5.sp,
+                                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF9FE0B0)).padding(horizontal = 6.dp, vertical = 3.dp))
+                            }
                             Box(Modifier.align(Alignment.TopEnd)) { ItemMenu(series) }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -4902,7 +4960,7 @@ private fun LibraryScreen(
                         Column(Modifier.weight(1f)) {
                             Text(series.title, color = White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(3.dp))
-                            Text("${series.sourceName.uppercase()}  ·  ${categoryOf(series).uppercase()}", color = Muted, fontSize = 8.sp, letterSpacing = .9.sp, maxLines = 1)
+                            Text("${series.sourceName.uppercase()}  ·  ${categoryOf(series).uppercase()}" + (newChapters[key]?.let { "  ·  +$it NEW" } ?: ""), color = if (newChapters[key] != null) Color(0xFF9FE0B0) else Muted, fontSize = 8.sp, letterSpacing = .9.sp, maxLines = 1)
                             Spacer(Modifier.height(9.dp))
                             Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x665D5665))) {
                                 Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).fillMaxHeight().background(accent))
@@ -5851,7 +5909,7 @@ private fun EyesIntro(playSound: Boolean, onFinished: () -> Unit) {
     val phase = loop.animateFloat(0f, 1f, infiniteRepeatable(tween(6000, easing = LinearEasing)), label = "eyes-phase")
     val motes = remember {
         val r = java.util.Random(51)
-        List(46) { MotePoint(r.nextFloat(), r.nextFloat(), 0.6f + r.nextFloat() * 1.5f, 0.35f + r.nextFloat() * 0.9f, r.nextFloat()) }
+        List(if (NoirPerf.lite) 14 else 46) { MotePoint(r.nextFloat(), r.nextFloat(), 0.6f + r.nextFloat() * 1.5f, 0.35f + r.nextFloat() * 0.9f, r.nextFloat()) }
     }
 
     LaunchedEffect(Unit) {

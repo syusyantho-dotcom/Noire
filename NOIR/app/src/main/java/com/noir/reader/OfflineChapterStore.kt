@@ -108,7 +108,10 @@ object OfflineChapterStore {
     }
 
     /** Keeps the chapter list of a series with downloads so those chapters still open without a connection. */
-    fun saveChapterList(context: Context, series: Series, chapters: List<Chapter>) {
+    fun listCacheFile(context: Context, series: Series): File =
+        File(File(context.cacheDir, "chapter_lists"), safe(series.sourceId) + "_" + safe(series.id) + ".json")
+
+    fun saveChapterList(context: Context, series: Series, chapters: List<Chapter>, file: File = chapterListFile(context, series)) {
         runCatching {
             val array = JSONArray()
             chapters.forEach { c ->
@@ -121,14 +124,12 @@ object OfflineChapterStore {
                     .put("sourceVolume", c.sourceVolume)
                     .put("sourceScanlator", c.sourceScanlator ?: org.json.JSONObject.NULL))
             }
-            val file = chapterListFile(context, series)
             file.parentFile?.mkdirs()
             file.writeText(array.toString())
         }
     }
 
-    fun cachedChapterList(context: Context, series: Series): List<Chapter> = runCatching {
-        val file = chapterListFile(context, series)
+    fun cachedChapterList(context: Context, series: Series, file: File = chapterListFile(context, series)): List<Chapter> = runCatching {
         if (!file.isFile) return@runCatching emptyList<Chapter>()
         val array = JSONArray(file.readText())
         buildList {

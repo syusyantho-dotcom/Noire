@@ -12,6 +12,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -71,6 +74,8 @@ private class KotatsuMangaSource(
     private val parserSource: ParserMangaSource,
     private val host: NoirParserContext
 ) : MangaSource {
+    /** One parser per source: building it costs real time on slow phones. */
+    private val parserInstance by lazy { host.newParserInstance(parserSource) }
     override val id: String = "kotatsu:${parserSource.name}"
     override val name: String = parserSource.title.ifBlank { parserSource.name }
     override val description: String = "Kotatsu community parser"
@@ -93,7 +98,7 @@ private class KotatsuMangaSource(
     override suspend fun search(query: String, page: Int): List<Series> = load(query, page)
 
     override suspend fun filterOptions(): SourceFilterOptions = withContext(Dispatchers.IO) {
-        val parser = host.newParserInstance(parserSource)
+        val parser = parserInstance
         val options = parser.getFilterOptions()
         SourceFilterOptions(
             sortOrders = parser.availableSortOrders.map { it.name }.sorted(),
@@ -109,7 +114,7 @@ private class KotatsuMangaSource(
     private suspend fun load(
         query: String?, page: Int, sortName: String? = null, stateName: String? = null, tagKey: String? = null
     ): List<Series> = withContext(Dispatchers.IO) {
-        val parser = host.newParserInstance(parserSource)
+        val parser = parserInstance
         val order = parser.availableSortOrders.firstOrNull { it == SortOrder.POPULARITY }
             ?: parser.availableSortOrders.firstOrNull()
             ?: SortOrder.UPDATED
@@ -156,7 +161,7 @@ private class KotatsuMangaSource(
     }
 
     override suspend fun chapters(series: Series): List<Chapter> = withContext(Dispatchers.IO) {
-        val parser = host.newParserInstance(parserSource)
+        val parser = parserInstance
         NoirNetwork.originOf(series.sourcePublicUrl)?.let { siteOrigin = it }
         val details = parser.getDetails(series.toParserManga())
         tagCache[series.id] = details.tags.map { it.title }
@@ -178,7 +183,7 @@ private class KotatsuMangaSource(
     }
 
     override suspend fun pages(chapter: Chapter): ChapterPages = withContext(Dispatchers.IO) {
-        val parser = host.newParserInstance(parserSource)
+        val parser = parserInstance
         val model = MangaChapter(
             id = chapter.id.toLong(),
             title = chapter.sourceTitle,
@@ -190,7 +195,12 @@ private class KotatsuMangaSource(
             branch = chapter.sourceBranch,
             source = parserSource
         )
-        val urls = parser.getPages(model).map { page -> parser.getPageUrl(page) }
+        val pageList = parser.getPages(model)
+        // Some parsers resolve each page URL over the network; do it in parallel instead of one by one.
+        val gate = kotlinx.coroutines.sync.Semaphore(if (NoirPerf.lite) 4 else 8)
+        val urls = kotlinx.coroutines.coroutineScope {
+            pageList.map { page -> async { gate.withPermit { parser.getPageUrl(page) } } }.awaitAll()
+        }
         siteOrigin?.let { origin -> urls.forEach { NoirNetwork.learn(it, origin) } }
         ChapterPages(chapter.id, urls)
     }
