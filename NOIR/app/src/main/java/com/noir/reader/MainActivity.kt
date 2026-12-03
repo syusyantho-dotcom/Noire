@@ -2968,8 +2968,8 @@ private fun ProfileScreen(introSound: Boolean, launchIntro: Boolean, matureConte
         }
         SettingSwitch("Intro sound", "Play the short chime when NOIR opens", introSound, onIntroSound)
         SettingSwitch("Launch intro", "Play the NOIR intro every time the app opens", launchIntro, onLaunchIntro)
-        var perfMode by remember { mutableStateOf(LocalContext.current.getSharedPreferences("noir_preferences", Context.MODE_PRIVATE).getString("perf_mode", "auto") ?: "auto") }
         val perfContext = LocalContext.current
+        var perfMode by remember { mutableStateOf(perfContext.getSharedPreferences("noir_preferences", Context.MODE_PRIVATE).getString("perf_mode", "auto") ?: "auto") }
         Column(Modifier.fillMaxWidth().padding(vertical = 9.dp)) {
             Text("Performance", color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text("Lite turns off background animation and uses less memory. Reopen NOIR after changing.", color = Muted, fontSize = 10.sp)
