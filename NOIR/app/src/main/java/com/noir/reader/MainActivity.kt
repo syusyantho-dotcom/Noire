@@ -65,6 +65,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -1265,7 +1266,9 @@ private fun NoirApp() {
                         onResetBackground = { background = NoirBackground(); prefs.edit().remove("bg_uri").remove("bg_video").apply() },
                         introStyle = introStyle, onIntroStyle = { introStyle = it; prefs.edit().putString("intro_style", it).apply() })
                 }
-                tab == "Home" -> HomeScreen(catalogue, loading, error, recentlyRead.toList(), saved.toList(), seriesProgress.toMap(), readingHistory.toMap(), openSeries, { item -> pendingResumeKey = "${item.sourceId}:${item.id}"; openSeries(item) }, { navigateTab(it) }, background)
+                tab == "Home" -> HomeScreen(catalogue, loading, error, recentlyRead.toList(), saved.toList(), seriesProgress.toMap(), readingHistory.toMap(), openSeries, { item -> pendingResumeKey = "${item.sourceId}:${item.id}"; openSeries(item) }, { navigateTab(it) }, background,
+                    onRemoveRecent = { item -> recentlyRead.removeAll { it.id == item.id && it.sourceId == item.sourceId } },
+                    onRemoveFromLibrary = { item -> saved.removeAll { it.id == item.id && it.sourceId == item.sourceId }; libraryCategories.remove("${item.sourceId}:${item.id}") })
                 else -> CatalogueScreen("Discover", query, { query = it }, catalogue, loading, error, hasMoreCatalogue, loadingMoreCatalogue, loadMoreCatalogue, openSeries, discoveryCompactGrid, { discoveryCompactGrid = it }, matureContentEnabled, { navigateTab(it) },
                     sourceGenres = sourceGenres, onServerGenre = { serverGenre = it }, incomingGenre = incomingGenre, onIncomingGenreConsumed = { incomingGenre = null }, background = background)
             }
@@ -2164,7 +2167,28 @@ private fun HomeSectionHeader(eyebrow: String, title: String, action: String? = 
 }
 
 @Composable
-private fun HomeScreen(catalogue: List<Series>, loading: Boolean, error: String?, recentlyRead: List<Series>, saved: List<Series>, progressBySeries: Map<String, Float>, readingHistory: Map<String, ReadingHistoryEntry>, onOpen: (Series) -> Unit, onResume: (Series) -> Unit, onTab: (String) -> Unit, background: NoirBackground = NoirBackground()) {
+private fun HomeScreen(catalogue: List<Series>, loading: Boolean, error: String?, recentlyRead: List<Series>, saved: List<Series>, progressBySeries: Map<String, Float>, readingHistory: Map<String, ReadingHistoryEntry>, onOpen: (Series) -> Unit, onResume: (Series) -> Unit, onTab: (String) -> Unit, background: NoirBackground = NoirBackground(), onRemoveRecent: (Series) -> Unit = {}, onRemoveFromLibrary: (Series) -> Unit = {}) {
+    var removeTarget by remember { mutableStateOf<Series?>(null) }
+    removeTarget?.let { target ->
+        val inLibrary = saved.any { it.id == target.id && it.sourceId == target.sourceId }
+        val homeContext = LocalContext.current
+        AlertDialog(
+            onDismissRequest = { removeTarget = null },
+            containerColor = Panel,
+            title = { Text(target.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 16.sp) },
+            text = {
+                Column {
+                    Text("Open details", color = White, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { removeTarget = null; onOpen(target) }.padding(vertical = 12.dp, horizontal = 6.dp))
+                    Text("Remove from Continue reading", color = White, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onRemoveRecent(target); removeTarget = null }.padding(vertical = 12.dp, horizontal = 6.dp))
+                    if (inLibrary) Text("Remove from library", color = Color(0xFFFF9A9A), fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                        onRemoveFromLibrary(target); removeTarget = null
+                        android.widget.Toast.makeText(homeContext, "Removed from library", android.widget.Toast.LENGTH_SHORT).show()
+                    }.padding(vertical = 12.dp, horizontal = 6.dp))
+                }
+            },
+            confirmButton = { TextButton(onClick = { removeTarget = null }) { Text("Close") } }
+        )
+    }
     // A fresh random set of popular manhwa every launch (falls back to anything popular if none are loaded).
     val manhwaPool = remember(catalogue) {
         catalogue.filter { item ->
@@ -2360,12 +2384,12 @@ private fun HomeScreen(catalogue: List<Series>, loading: Boolean, error: String?
                         val latest = recentlyRead.first()
                         val history = readingHistory["${latest.sourceId}:${latest.id}"]
                         Box(Modifier.padding(horizontal = 20.dp)) {
-                            HomeContinueCard(latest, history, progressBySeries["${latest.sourceId}:${latest.id}"] ?: 0f, onResume = { onResume(latest) }, onOpenDetail = { onOpen(latest) })
+                            HomeContinueCard(latest, history, progressBySeries["${latest.sourceId}:${latest.id}"] ?: 0f, onResume = { onResume(latest) }, onOpenDetail = { onOpen(latest) }, onLongPress = { removeTarget = latest })
                         }
                     }
                     if (recentlyRead.size > 1) item {
                         Box(Modifier.padding(horizontal = 20.dp)) {
-                            HomeSeriesShelf("YOUR READING LIST", "MORE FROM YOUR JOURNEY", recentlyRead.drop(1).take(9), "CONTINUE", progressBySeries, onResume)
+                            HomeSeriesShelf("YOUR READING LIST", "MORE FROM YOUR JOURNEY", recentlyRead.drop(1).take(9), "CONTINUE", progressBySeries, onResume, onLongPress = { removeTarget = it })
                         }
                     }
                 }
@@ -2419,7 +2443,7 @@ private fun HomeScreen(catalogue: List<Series>, loading: Boolean, error: String?
                 }
                 if (saved.isNotEmpty()) item {
                     Box(Modifier.padding(horizontal = 20.dp)) {
-                        HomeSeriesShelf("YOUR COLLECTION", "SAVED TO YOUR LIBRARY", saved.take(10), "VIEW TITLE", progressBySeries, onOpen)
+                        HomeSeriesShelf("YOUR COLLECTION", "SAVED TO YOUR LIBRARY", saved.take(10), "VIEW TITLE", progressBySeries, onOpen, onLongPress = { removeTarget = it })
                     }
                 }
                 item {
@@ -2584,7 +2608,7 @@ private fun NoirGlowButton(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HomeContinueCard(series: Series, history: ReadingHistoryEntry?, overallProgress: Float, onResume: () -> Unit, onOpenDetail: () -> Unit) {
+private fun HomeContinueCard(series: Series, history: ReadingHistoryEntry?, overallProgress: Float, onResume: () -> Unit, onOpenDetail: () -> Unit, onLongPress: () -> Unit = onOpenDetail) {
     val pageProgress = history?.let { (it.pageNumber.toFloat() / it.pageCount.coerceAtLeast(1)).coerceIn(0f, 1f) } ?: overallProgress.coerceIn(0f, 1f)
     Column(Modifier.animateContentSize(tween(280)), verticalArrangement = Arrangement.spacedBy(11.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
@@ -2594,7 +2618,7 @@ private fun HomeContinueCard(series: Series, history: ReadingHistoryEntry?, over
             }
             NoirGlowButton("RESUME", Modifier.padding(bottom = 2.dp), compact = true, onClick = onResume)
         }
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(listOf(Color(0xFF24212A), Color(0xFF121116), Color(0xFF19161E)))).border(1.dp, Color(0xFF3A3541), RoundedCornerShape(24.dp)).combinedClickable(onClick = onResume, onLongClick = onOpenDetail).padding(13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(listOf(Color(0xFF24212A), Color(0xFF121116), Color(0xFF19161E)))).border(1.dp, Color(0xFF3A3541), RoundedCornerShape(24.dp)).combinedClickable(onClick = onResume, onLongClick = onLongPress).padding(13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Box(Modifier.width(88.dp).height(116.dp).clip(RoundedCornerShape(15.dp)).background(Color(0xFF28232E))) {
                 SeriesCover(series, Modifier.fillMaxSize())
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x55000000)))))
@@ -2618,7 +2642,8 @@ private fun HomeSeriesShelf(
     seriesItems: List<Series>,
     actionLabel: String,
     progressBySeries: Map<String, Float>,
-    onOpen: (Series) -> Unit
+    onOpen: (Series) -> Unit,
+    onLongPress: (Series) -> Unit = {}
 ) {
     Column(Modifier.animateContentSize(tween(280)), verticalArrangement = Arrangement.spacedBy(13.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
@@ -2639,7 +2664,7 @@ private fun HomeSeriesShelf(
             items(seriesItems, key = { "shelf-${it.sourceId}-${it.id}" }) { series ->
                 Column(
                     Modifier.width(132.dp).clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFF141318)).noirPressScale { onOpen(series) }
+                        .background(Color(0xFF141318)).noirPressScale(onLongClick = { onLongPress(series) }) { onOpen(series) }
                 ) {
                     Box(Modifier.fillMaxWidth().height(178.dp).background(Color(0xFF211D27))) {
                         SeriesCover(series, Modifier.fillMaxSize())
@@ -2657,8 +2682,9 @@ private fun HomeSeriesShelf(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Modifier.noirPressScale(onClick: () -> Unit): Modifier {
+private fun Modifier.noirPressScale(onLongClick: (() -> Unit)? = null, onClick: () -> Unit): Modifier {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -2670,9 +2696,10 @@ private fun Modifier.noirPressScale(onClick: () -> Unit): Modifier {
         scaleX = scale
         scaleY = scale
         translationY = if (pressed) 1.5f else 0f
-    }.clickable(
+    }.combinedClickable(
         interactionSource = interactionSource,
         indication = null, // Press feedback is provided by the spring scale animation.
+        onLongClick = onLongClick,
         onClick = onClick
     )
 }
@@ -4551,9 +4578,13 @@ private fun SourceBrowseScreen(
     var hasMore by remember(source.id) { mutableStateOf(false) }
     var loadingMore by remember(source.id) { mutableStateOf(false) }
     var filterOptions by remember(source.id) { mutableStateOf(SourceFilterOptions()) }
-    var selectedSort by remember(source.id) { mutableStateOf("POPULARITY") }
-    var selectedState by remember(source.id) { mutableStateOf<String?>(null) }
-    var selectedTagKey by remember(source.id) { mutableStateOf<String?>(null) }
+    val srcPrefs = LocalContext.current.getSharedPreferences("noir_discovery", Context.MODE_PRIVATE)
+    var selectedSort by remember(source.id) { mutableStateOf(srcPrefs.getString("src_${source.id}_sort", "POPULARITY") ?: "POPULARITY") }
+    var selectedState by remember(source.id) { mutableStateOf(srcPrefs.getString("src_${source.id}_state", null)) }
+    var selectedTagKey by remember(source.id) { mutableStateOf(srcPrefs.getString("src_${source.id}_tag", null)) }
+    LaunchedEffect(source.id, selectedSort, selectedState, selectedTagKey) {
+        srcPrefs.edit().putString("src_${source.id}_sort", selectedSort).putString("src_${source.id}_state", selectedState).putString("src_${source.id}_tag", selectedTagKey).apply()
+    }
     var sortMenu by remember { mutableStateOf(false) }
     var stateMenu by remember { mutableStateOf(false) }
     var tagMenu by remember { mutableStateOf(false) }
@@ -4585,6 +4616,31 @@ private fun SourceBrowseScreen(
         }
     }
 
+    val sourceGridState = rememberLazyGridState()
+    val loadMoreTitles: () -> Unit = {
+        if (!loadingMore && hasMore && !loading && catalogue.isNotEmpty()) {
+            scope.launch {
+                loadingMore = true
+                try {
+                    val nextPage = page + 1
+                    val next = source.browse(query, nextPage, selectedSort, selectedState, selectedTagKey)
+                    catalogue = (catalogue + next).distinctBy { it.id }
+                    page = nextPage
+                    hasMore = next.isNotEmpty()
+                } catch (e: Exception) {
+                    hasMore = false
+                } finally {
+                    loadingMore = false
+                }
+            }
+        }
+    }
+    val nearSourceEnd by remember { derivedStateOf {
+        val info = sourceGridState.layoutInfo
+        val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+        info.totalItemsCount > 0 && last >= info.totalItemsCount - 6
+    } }
+    LaunchedEffect(nearSourceEnd, catalogue.size, hasMore, loadingMore) { if (nearSourceEnd) loadMoreTitles() }
     Column(Modifier.fillMaxSize().background(Black).statusBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 18.dp, top = 8.dp, bottom = 8.dp),
@@ -4677,6 +4733,7 @@ private fun SourceBrowseScreen(
             catalogue.isEmpty() -> EmptyState("No titles found", "This source may be temporarily unavailable.")
             else -> LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
+                state = sourceGridState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(17.dp),
                 horizontalArrangement = Arrangement.spacedBy(13.dp),
