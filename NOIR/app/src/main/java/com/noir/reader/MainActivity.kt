@@ -246,6 +246,15 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class NoirTabSnapshot(val state: NoirNavigationState, val stack: List<NoirNavigationState>)
+
+private fun readStringSet(prefs: android.content.SharedPreferences, key: String): Set<String> = runCatching {
+    val a = JSONArray(prefs.getString(key, "[]"))
+    buildSet { for (i in 0 until a.length()) add(a.getString(i)) }
+}.getOrDefault(emptySet())
+
+private object DiscoverScrollMemory { var index = 0; var offset = 0 }
+
 private data class NoirNavigationState(
     val tab: String,
     val selected: Series?,
@@ -410,7 +419,7 @@ private fun NoirApp() {
     var selectedChapter by remember { mutableStateOf<Chapter?>(null) }
     var pendingResumeKey by remember { mutableStateOf<String?>(null) }
     val navigationStack = remember { mutableStateListOf<NoirNavigationState>() }
-    val tabBackStack = remember { mutableStateListOf<String>() }
+    val tabBackStack = remember { mutableStateListOf<NoirTabSnapshot>() }
     val currentNavigationState = { NoirNavigationState(tab, selected, selectedSource, selectedChapter) }
     fun goBack() {
         if (navigationStack.isNotEmpty()) {
@@ -423,13 +432,22 @@ private fun NoirApp() {
             selectedChapter != null -> selectedChapter = null
             selectedSource != null -> selectedSource = null
             selected != null -> selected = null
-            tabBackStack.isNotEmpty() -> tab = tabBackStack.removeAt(tabBackStack.lastIndex)
+            tabBackStack.isNotEmpty() -> {
+                val snapshot = tabBackStack.removeAt(tabBackStack.lastIndex)
+                tab = snapshot.state.tab
+                selected = snapshot.state.selected
+                selectedSource = snapshot.state.selectedSource
+                selectedChapter = snapshot.state.selectedChapter
+                navigationStack.clear()
+                navigationStack.addAll(snapshot.stack)
+            }
             tab != "Home" -> tab = "Home"
         }
     }
     fun navigateTab(destination: String) {
         if (destination != tab) {
-            tabBackStack.add(tab)
+            tabBackStack.add(NoirTabSnapshot(currentNavigationState(), navigationStack.toList()))
+            if (tabBackStack.size > 12) tabBackStack.removeAt(0)
             navigationStack.clear()
             selected = null
             selectedSource = null
@@ -755,13 +773,22 @@ private fun NoirApp() {
         mutableStateListOf<String>().apply { addAll(OfflineChapterStore.downloadedKeys(context)) }
     }
 
-    BackHandler(enabled = showIntro || showWelcome || showAbout || showWhatsNew || navigationStack.isNotEmpty() || tabBackStack.isNotEmpty() || selectedChapter != null || selectedSource != null || selected != null || tab != "Home") {
+    var lastBackAt by remember { mutableLongStateOf(0L) }
+    BackHandler(enabled = true) {
         when {
             showIntro -> { showIntro = false; prefs.edit().putBoolean("intro_seen_once", true).apply(); if (!prefs.getBoolean("welcome_seen", false)) showWelcome = true }
             showWelcome -> { showWelcome = false; prefs.edit().putBoolean("welcome_seen", true).apply() }
             showAbout -> showAbout = false
             showWhatsNew -> { showWhatsNew = false; prefs.edit().putString("seen_whats_new", whatsNewVersion).apply() }
-            else -> goBack()
+            navigationStack.isNotEmpty() || tabBackStack.isNotEmpty() || selectedChapter != null || selectedSource != null || selected != null || tab != "Home" -> goBack()
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackAt < 2000L) (context as? android.app.Activity)?.finish()
+                else {
+                    lastBackAt = now
+                    android.widget.Toast.makeText(context, "Press back again to exit", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -1088,11 +1115,12 @@ private fun NoirApp() {
                     onGenreClick = { genre ->
                         incomingGenre = genre
                         query = ""
+                        tabBackStack.add(NoirTabSnapshot(currentNavigationState(), navigationStack.toList()))
                         navigationStack.clear()
                         selected = null
                         selectedSource = null
                         selectedChapter = null
-                        if (tab != "Discover") { tabBackStack.add(tab); tab = "Discover" }
+                        tab = "Discover"
                     },
                     onSave = {
                         val item = selected!!
@@ -1148,6 +1176,11 @@ private fun NoirApp() {
                     saved.toList(), recentlyRead.toList(), libraryCategories.toMap(), seriesProgress.toMap(), readingHistory.toMap(),
                     customCategories = customCategories.toList(),
                     newChapters = newChapterCounts.toMap(),
+                    onRemoveFromLibrary = { item ->
+                        saved.removeAll { it.id == item.id && it.sourceId == item.sourceId }
+                        libraryCategories.remove("${item.sourceId}:${item.id}")
+                    },
+                    onRemoveRecent = { item -> recentlyRead.removeAll { it.id == item.id && it.sourceId == item.sourceId } },
                     onAddCategory = { name ->
                         val clean = name.trim()
                         if (clean.isNotEmpty() && clean.length <= 24 && customCategories.none { it.equals(clean, true) } &&
@@ -1546,13 +1579,21 @@ private fun CatalogueScreen(
 ) {
     val context = LocalContext.current
     val discoveryPrefs = remember(context) { context.getSharedPreferences("noir_discovery", Context.MODE_PRIVATE) }
-    var sortMode by remember { mutableStateOf("FOR YOU") }
-    var sourceFilter by remember { mutableStateOf("ALL SOURCES") }
-    var selectedStatus by remember { mutableStateOf("ANY STATUS") }
-    var selectedLanguage by remember { mutableStateOf("ANY LANGUAGE") }
-    var selectedGenres by remember { mutableStateOf(setOf<String>()) }
-    var excludedGenres by remember { mutableStateOf(setOf<String>()) }
-    var excludedWords by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(discoveryPrefs.getString("f_sort", "FOR YOU") ?: "FOR YOU") }
+    var sourceFilter by remember { mutableStateOf(discoveryPrefs.getString("f_source", "ALL SOURCES") ?: "ALL SOURCES") }
+    var selectedStatus by remember { mutableStateOf(discoveryPrefs.getString("f_status", "ANY STATUS") ?: "ANY STATUS") }
+    var selectedLanguage by remember { mutableStateOf(discoveryPrefs.getString("f_language", "ANY LANGUAGE") ?: "ANY LANGUAGE") }
+    var selectedGenres by remember { mutableStateOf(readStringSet(discoveryPrefs, "f_genres")) }
+    var excludedGenres by remember { mutableStateOf(readStringSet(discoveryPrefs, "f_excluded")) }
+    var excludedWords by remember { mutableStateOf(discoveryPrefs.getString("f_words", "") ?: "") }
+    LaunchedEffect(sortMode, sourceFilter, selectedStatus, selectedLanguage, selectedGenres, excludedGenres, excludedWords) {
+        discoveryPrefs.edit()
+            .putString("f_sort", sortMode).putString("f_source", sourceFilter).putString("f_status", selectedStatus)
+            .putString("f_language", selectedLanguage).putString("f_words", excludedWords)
+            .putString("f_genres", JSONArray(selectedGenres.toList()).toString())
+            .putString("f_excluded", JSONArray(excludedGenres.toList()).toString())
+            .apply()
+    }
     var showAdvancedFilters by remember { mutableStateOf(false) }
     val searchHistory = remember {
         mutableStateListOf<String>().apply {
@@ -1648,7 +1689,8 @@ private fun CatalogueScreen(
         }
     }
 
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(DiscoverScrollMemory.index, DiscoverScrollMemory.offset)
+    DisposableEffect(Unit) { onDispose { DiscoverScrollMemory.index = listState.firstVisibleItemIndex; DiscoverScrollMemory.offset = listState.firstVisibleItemScrollOffset } }
     val stuck by remember { derivedStateOf { listState.firstVisibleItemIndex >= 2 } }
     val stuckAlpha = animateFloatAsState(if (stuck) 1f else 0f, tween(160), label = "strip-bg")
     LaunchedEffect(selectedGenres) { onServerGenre(selectedGenres.firstOrNull()) }
@@ -4686,6 +4728,8 @@ private fun LibraryScreen(
     newChapters: Map<String, Int> = emptyMap(),
     onAddCategory: (String) -> Unit = {},
     onRemoveCategory: (String) -> Unit = {},
+    onRemoveFromLibrary: (Series) -> Unit = {},
+    onRemoveRecent: (Series) -> Unit = {},
     onCategoryChange: (Series, String) -> Unit,
     onOpen: (Series) -> Unit,
     onResume: (Series) -> Unit,
@@ -4703,6 +4747,7 @@ private fun LibraryScreen(
     var linkText by remember { mutableStateOf("") }
     var pickTarget by remember { mutableStateOf<Series?>(null) }
     var menuFor by remember { mutableStateOf<Series?>(null) }
+    var recentMenuFor by remember { mutableStateOf<Series?>(null) }
     var viewMode by remember { mutableStateOf(libPrefs.getString("library_view", "Grid") ?: "Grid") }
     var searching by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
@@ -4762,6 +4807,15 @@ private fun LibraryScreen(
             DropdownMenuItem(text = { Text("Pick from gallery", color = White, fontSize = 13.sp) }, onClick = { menuFor = null; pickTarget = series; coverPicker.launch(arrayOf("image/*")) })
             DropdownMenuItem(text = { Text("Paste image link", color = White, fontSize = 13.sp) }, onClick = { menuFor = null; linkText = ""; linkTarget = series })
             DropdownMenuItem(text = { Text("Reset to original", color = White, fontSize = 13.sp) }, onClick = { menuFor = null; CoverOverrides.set(CoverOverrides.key(series), null) })
+            Text("REMOVE", color = Muted, fontSize = 8.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            if (recent.any { it.id == series.id && it.sourceId == series.sourceId }) {
+                DropdownMenuItem(text = { Text("Remove from Continue reading", color = White, fontSize = 13.sp) }, onClick = { menuFor = null; onRemoveRecent(series) })
+            }
+            DropdownMenuItem(text = { Text("Remove from library", color = Color(0xFFFF9A9A), fontSize = 13.sp) }, onClick = {
+                menuFor = null
+                onRemoveFromLibrary(series)
+                android.widget.Toast.makeText(libContext, "Removed from library", android.widget.Toast.LENGTH_SHORT).show()
+            })
         }
     }
 
@@ -4831,7 +4885,7 @@ private fun LibraryScreen(
                                     Modifier.width(290.dp).clip(RoundedCornerShape(22.dp))
                                         .background(Brush.linearGradient(listOf(Color(0xFF241C30), Color(0xFF131116))))
                                         .border(1.dp, Color(0xFF3A3042), RoundedCornerShape(22.dp))
-                                        .clickable { if (history != null) onResume(series) else onOpen(series) }.padding(12.dp),
+                                        .combinedClickable(onClick = { if (history != null) onResume(series) else onOpen(series) }, onLongClick = { recentMenuFor = series }).padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(Modifier.size(70.dp, 98.dp).clip(RoundedCornerShape(13.dp)).background(Color(0xFF28232F))) {
@@ -4973,6 +5027,25 @@ private fun LibraryScreen(
                     }
                 }
             }
+        }
+        recentMenuFor?.let { target ->
+            AlertDialog(
+                onDismissRequest = { recentMenuFor = null },
+                containerColor = Panel,
+                title = { Text(target.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 16.sp) },
+                text = {
+                    Column {
+                        Text("Remove from Continue reading", color = White, fontSize = 15.sp,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onRemoveRecent(target); recentMenuFor = null }.padding(vertical = 12.dp, horizontal = 6.dp))
+                        Text("Remove from library", color = Color(0xFFFF9A9A), fontSize = 15.sp,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                                onRemoveFromLibrary(target); onRemoveRecent(target); recentMenuFor = null
+                                android.widget.Toast.makeText(libContext, "Removed from library", android.widget.Toast.LENGTH_SHORT).show()
+                            }.padding(vertical = 12.dp, horizontal = 6.dp))
+                    }
+                },
+                confirmButton = { TextButton(onClick = { recentMenuFor = null }) { Text("Close") } }
+            )
         }
         if (showNewCategory) AlertDialog(
             onDismissRequest = { showNewCategory = false },
