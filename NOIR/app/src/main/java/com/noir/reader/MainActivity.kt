@@ -6020,55 +6020,92 @@ private fun PanelsIntro(playSound: Boolean, onFinished: () -> Unit) {
     }
 }
 
-/** "Eyes in the dark": two violet eyes open in black, light blooms to reveal the NOIR cat, the wordmark tracks in, and the camera pushes into the app. */
+private class SparkSpec(val angle: Float, val speed: Float, val size: Float)
+
+/**
+ * "Eyes in the dark": a light streak draws across black, two violet eyes wake and blink, the impact blooms the NOIR cat into view with
+ * shockwaves and sparks, the letters rise one by one with a light sweep, and the camera pushes through into the app. Tap to skip.
+ */
 @Composable
 private fun EyesIntro(playSound: Boolean, onFinished: () -> Unit) {
     val context = LocalContext.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val lite = NoirPerf.lite
     val overall = remember { Animatable(0f) }
+    val streak = remember { Animatable(0f) }
     val eyes = remember { Animatable(0f) }
     val bloom = remember { Animatable(0f) }
     val flash = remember { Animatable(0f) }
     val ring = remember { Animatable(0f) }
+    val ring2 = remember { Animatable(0f) }
     val settle = remember { Animatable(0f) }
-    val word = remember { Animatable(0f) }
+    val shake = remember { Animatable(0f) }
+    val burst = remember { Animatable(0f) }
+    val letters = remember { List(4) { Animatable(0f) } }
+    val shine = remember { Animatable(0f) }
     val tag = remember { Animatable(0f) }
+    val dolly = remember { Animatable(0f) }
     val exit = remember { Animatable(0f) }
     val loop = rememberInfiniteTransition(label = "eyes-loop")
     val phase = loop.animateFloat(0f, 1f, infiniteRepeatable(tween(6000, easing = LinearEasing)), label = "eyes-phase")
     val motes = remember {
         val r = java.util.Random(51)
-        List(if (NoirPerf.lite) 14 else 46) { MotePoint(r.nextFloat(), r.nextFloat(), 0.6f + r.nextFloat() * 1.5f, 0.35f + r.nextFloat() * 0.9f, r.nextFloat()) }
+        List(if (lite) 12 else 44) { MotePoint(r.nextFloat(), r.nextFloat(), 0.6f + r.nextFloat() * 1.5f, 0.35f + r.nextFloat() * 0.9f, r.nextFloat()) }
     }
+    val sparks = remember {
+        val r = java.util.Random(19)
+        List(if (lite) 0 else 40) { SparkSpec(r.nextFloat() * 6.2832f, 0.25f + r.nextFloat() * 0.75f, 1f + r.nextFloat() * 2.2f) }
+    }
+    val skip = remember { kotlinx.coroutines.CompletableDeferred<Unit>() }
 
     LaunchedEffect(Unit) {
         var player: MediaPlayer? = null
         try {
             player = startIntroSound(context, playSound)
-            kotlinx.coroutines.coroutineScope {
-                launch { overall.animateTo(1f, tween(420)) }
-                launch { delay(380); eyes.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
-                launch {
-                    delay(1250)
-                    runCatching { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) }
-                    kotlinx.coroutines.coroutineScope {
-                        launch { flash.animateTo(1f, tween(80)); flash.animateTo(0f, tween(700)) }
-                        launch { ring.animateTo(1f, tween(1200, easing = LinearOutSlowInEasing)) }
-                        launch { bloom.animateTo(1f, tween(1100, easing = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f))) }
-                        launch { settle.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 180f)) }
+            val sequence = launch {
+                kotlinx.coroutines.coroutineScope {
+                    launch { overall.animateTo(1f, tween(420)) }
+                    launch { dolly.animateTo(1f, tween(4200, easing = LinearEasing)) }
+                    launch { delay(300); streak.animateTo(1f, tween(800, easing = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f))) }
+                    launch {
+                        delay(520)
+                        eyes.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
+                        delay(110)
+                        eyes.animateTo(0.12f, tween(70))
+                        eyes.animateTo(1f, tween(110))
                     }
-                }
-                launch { delay(1500); word.animateTo(1f, tween(1100, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))) }
-                launch { delay(2150); tag.animateTo(1f, tween(750)) }
-                launch {
-                    delay(3550)
-                    kotlinx.coroutines.coroutineScope {
-                        launch { exit.animateTo(1f, tween(700, easing = CubicBezierEasing(0.5f, 0f, 0.8f, 0.4f))) }
-                        launch { overall.animateTo(0f, tween(700)) }
+                    launch {
+                        delay(1250)
+                        runCatching { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) }
+                        kotlinx.coroutines.coroutineScope {
+                            launch { flash.animateTo(1f, tween(70)); flash.animateTo(0f, tween(750)) }
+                            launch { ring.animateTo(1f, tween(1300, easing = LinearOutSlowInEasing)) }
+                            launch { delay(140); ring2.animateTo(1f, tween(1500, easing = LinearOutSlowInEasing)) }
+                            launch { bloom.animateTo(1f, tween(1100, easing = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f))) }
+                            launch { settle.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 180f)) }
+                            launch { shake.animateTo(1f, tween(420, easing = LinearEasing)) }
+                            launch { burst.animateTo(1f, tween(1700, easing = LinearOutSlowInEasing)) }
+                        }
+                    }
+                    letters.forEachIndexed { i, a ->
+                        launch { delay(1550L + i * 115L); a.animateTo(1f, tween(850, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))) }
+                    }
+                    launch { delay(2250); shine.animateTo(1f, tween(1000, easing = FastOutSlowInEasing)) }
+                    launch { delay(2300); tag.animateTo(1f, tween(750)) }
+                    launch {
+                        delay(3550)
+                        kotlinx.coroutines.coroutineScope {
+                            launch { exit.animateTo(1f, tween(700, easing = CubicBezierEasing(0.5f, 0f, 0.8f, 0.4f))) }
+                            launch { overall.animateTo(0f, tween(700)) }
+                        }
                     }
                 }
             }
+            val watcher = launch { skip.await(); sequence.cancel() }
+            sequence.join()
+            watcher.cancel()
+            if (skip.isCompleted) overall.animateTo(0f, tween(240))
         } catch (_: Exception) {
         } finally {
             player?.let { mp ->
@@ -6079,26 +6116,35 @@ private fun EyesIntro(playSound: Boolean, onFinished: () -> Unit) {
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF010102)).graphicsLayer { alpha = overall.value }) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Color(0xFF010102))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { skip.complete(Unit) }
+            .graphicsLayer { alpha = overall.value }
+    ) {
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
         val catSize = 236.dp
         val catPx = with(density) { catSize.toPx() }
-        val catCenter = Offset(wPx / 2f, hPx * 0.40f)
-        val eyeCenter = Offset(catCenter.x, catCenter.y + catPx * 0.04f)
+        val catCenter = Offset(wPx / 2f, hPx * 0.38f)
+        val eyeCenter = Offset(catCenter.x, catCenter.y + catPx * 0.042f)
 
         Box(
             Modifier.fillMaxSize().graphicsLayer {
-                val z = 1f + 0.55f * exit.value * exit.value
+                val z = 1f + 0.05f * dolly.value + 0.6f * exit.value * exit.value
                 scaleX = z
                 scaleY = z
                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.42f)
+                val remaining = 1f - shake.value
+                val amp = 7.dp.toPx() * remaining * remaining
+                translationX = kotlin.math.sin(shake.value * 38f) * amp
+                translationY = kotlin.math.cos(shake.value * 31f) * amp * 0.7f
             }
         ) {
             Canvas(Modifier.fillMaxSize()) {
                 val violet = Color(0xFF6B3DF0)
+                val breathe = 0.9f + 0.1f * kotlin.math.sin(phase.value * 2f * Math.PI.toFloat())
                 drawCircle(
-                    Brush.radialGradient(listOf(violet.copy(alpha = 0.34f * bloom.value), Color.Transparent), center = catCenter, radius = size.width * 0.95f),
+                    Brush.radialGradient(listOf(violet.copy(alpha = 0.36f * bloom.value * breathe), Color.Transparent), center = catCenter, radius = size.width * 0.95f),
                     radius = size.width * 0.95f, center = catCenter
                 )
             }
@@ -6107,10 +6153,10 @@ private fun EyesIntro(playSound: Boolean, onFinished: () -> Unit) {
                 modifier = Modifier.size(catSize)
                     .offset { IntOffset((catCenter.x - catPx / 2f).roundToInt(), (catCenter.y - catPx / 2f).roundToInt()) }
                     .graphicsLayer {
-                        val sc = 0.94f + 0.06f * settle.value
+                        val sc = 0.93f + 0.07f * settle.value
                         scaleX = sc
                         scaleY = sc
-                        translationY = (1f - settle.value) * 10.dp.toPx() + kotlin.math.sin(phase.value * 2f * Math.PI.toFloat()) * 2.dp.toPx()
+                        translationY = (1f - settle.value) * 12.dp.toPx() + kotlin.math.sin(phase.value * 2f * Math.PI.toFloat()) * 2.dp.toPx()
                     }
             )
             // Darkness with a growing hole: first just the eyes, then the whole cat.
@@ -6122,40 +6168,98 @@ private fun EyesIntro(playSound: Boolean, onFinished: () -> Unit) {
                         center = eyeCenter, radius = radius
                     )
                 )
+                // Anamorphic light streak: draws across the dark, then flares on impact.
+                val half = size.width * 0.5f * streak.value
+                if (half > 1f) {
+                    val a = (0.9f * (1f - 0.9f * bloom.value) * (streak.value * 2f).coerceAtMost(1f)).coerceIn(0f, 1f)
+                    val thick = 1.6.dp.toPx() * (1f + 7f * flash.value)
+                    val line = Brush.horizontalGradient(
+                        listOf(Color.Transparent, Color(0xFFB9A4FF).copy(alpha = a), Color.White.copy(alpha = a), Color(0xFFB9A4FF).copy(alpha = a), Color.Transparent),
+                        startX = eyeCenter.x - half, endX = eyeCenter.x + half
+                    )
+                    drawRect(line, topLeft = Offset(eyeCenter.x - half, eyeCenter.y - thick / 2f), size = androidx.compose.ui.geometry.Size(half * 2f, thick))
+                    val halo = Brush.horizontalGradient(
+                        listOf(Color.Transparent, Color(0xFF7B55FF).copy(alpha = a * 0.28f), Color.Transparent),
+                        startX = eyeCenter.x - half, endX = eyeCenter.x + half
+                    )
+                    drawRect(halo, topLeft = Offset(eyeCenter.x - half, eyeCenter.y - thick * 3.5f), size = androidx.compose.ui.geometry.Size(half * 2f, thick * 7f))
+                }
                 if (ring.value in 0.001f..0.999f) {
                     drawCircle(Color(0xFFCDBBFF).copy(alpha = (1f - ring.value) * 0.6f), radius = ring.value * size.width * 1.1f, center = eyeCenter,
                         style = Stroke(3.dp.toPx() * (1f - ring.value) + 1f))
                 }
-                if (flash.value > 0.001f) drawRect(Color.White, alpha = 0.14f * flash.value)
+                if (ring2.value in 0.001f..0.999f) {
+                    drawCircle(Color(0xFF8E6BFF).copy(alpha = (1f - ring2.value) * 0.45f), radius = ring2.value * size.width * 0.8f, center = eyeCenter,
+                        style = Stroke(1.5.dp.toPx()))
+                }
+                if (burst.value > 0.001f && burst.value < 0.999f) {
+                    val t = burst.value
+                    sparks.forEach { sp ->
+                        val dist = sp.speed * size.width * 0.62f * kotlin.math.sqrt(t)
+                        val p = Offset(eyeCenter.x + kotlin.math.cos(sp.angle) * dist, eyeCenter.y + kotlin.math.sin(sp.angle) * dist * 0.8f + t * t * 26.dp.toPx())
+                        drawCircle(Color(0xFFE6DDFF).copy(alpha = (1f - t) * 0.85f), radius = sp.size.dp.toPx() * (1f - t * 0.6f), center = p)
+                    }
+                }
+                if (flash.value > 0.001f) drawRect(Color.White, alpha = 0.16f * flash.value)
             }
-            Column(
+            // Wordmark: letters rise one by one, then a light sweep crosses them.
+            Box(
                 Modifier.fillMaxWidth().offset { IntOffset(0, (catCenter.y + catPx * 0.50f).roundToInt()) },
-                horizontalAlignment = Alignment.CenterHorizontally
+                contentAlignment = Alignment.TopCenter
             ) {
-                val sweep = -500f + word.value * 2200f
-                Text(
-                    "NOIR",
-                    modifier = Modifier.graphicsLayer {
-                        alpha = word.value
-                        val sc = 1.12f - 0.12f * word.value
-                        scaleX = sc
-                        scaleY = sc
-                    },
-                    style = androidx.compose.ui.text.TextStyle(
-                        brush = Brush.linearGradient(
-                            colorStops = arrayOf(0f to Color(0xFFB9ABEA), 0.5f to Color.White, 1f to Color(0xFFB9ABEA)),
-                            start = Offset(sweep, 0f), end = Offset(sweep + 520f, 0f)
-                        ),
-                        fontSize = 58.sp, fontWeight = FontWeight.Bold, letterSpacing = (34f - 22f * word.value).sp
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier.drawBehind {
+                            val glow = letters.sumOf { it.value.toDouble() }.toFloat() / 4f
+                            drawCircle(
+                                Brush.radialGradient(listOf(Color(0xFF7B55FF).copy(alpha = 0.30f * glow), Color.Transparent), center = center, radius = size.width * 1.1f),
+                                radius = size.width * 1.1f, center = center
+                            )
+                        }.padding(horizontal = 30.dp, vertical = 8.dp)
+                    ) {
+                        Row(
+                            Modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    val s = shine.value
+                                    if (s > 0.001f && s < 0.999f) {
+                                        val sx = -size.width * 0.3f + s * size.width * 1.6f
+                                        drawRect(
+                                            Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.9f), Color.Transparent), start = Offset(sx, 0f), end = Offset(sx + size.width * 0.28f, size.height * 0.5f)),
+                                            blendMode = androidx.compose.ui.graphics.BlendMode.SrcAtop
+                                        )
+                                    }
+                                },
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            "NOIR".forEachIndexed { i, ch ->
+                                Text(
+                                    ch.toString(),
+                                    modifier = Modifier.graphicsLayer {
+                                        val p = letters[i].value
+                                        alpha = p
+                                        translationY = (1f - p) * 26.dp.toPx()
+                                        val sc = 1.18f - 0.18f * p
+                                        scaleX = sc
+                                        scaleY = sc
+                                    },
+                                    style = androidx.compose.ui.text.TextStyle(
+                                        brush = Brush.verticalGradient(listOf(Color.White, Color(0xFFB9ABEA))),
+                                        fontSize = 60.sp, fontWeight = FontWeight.Bold
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "READ IN THE DARK", color = Color(0xFFC9BBEE), fontSize = 9.sp, letterSpacing = 4.sp,
+                        modifier = Modifier.graphicsLayer { alpha = tag.value; translationY = (1f - tag.value) * 8.dp.toPx() }
                     )
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "READ IN THE DARK", color = Color(0xFFC9BBEE), fontSize = 9.sp, letterSpacing = 4.sp,
-                    modifier = Modifier.graphicsLayer { alpha = tag.value; translationY = (1f - tag.value) * 8.dp.toPx() }
-                )
+                }
             }
         }
+        // Drifting dust and a soft vignette sit outside the camera so they read as depth.
         Canvas(Modifier.fillMaxSize()) {
             val tau = 2f * Math.PI.toFloat()
             motes.forEach { m ->
@@ -6164,6 +6268,12 @@ private fun EyesIntro(playSound: Boolean, onFinished: () -> Unit) {
                 val tw = 0.5f + 0.5f * kotlin.math.sin((phase.value * 3f + m.phase) * tau)
                 drawCircle(Color(0xFFD7CCFF).copy(alpha = (0.08f + 0.38f * tw) * bloom.value), radius = m.size.dp.toPx() * 0.6f, center = Offset(x * size.width, y * size.height))
             }
+            drawRect(
+                Brush.radialGradient(
+                    colorStops = arrayOf(0.55f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.6f)),
+                    center = Offset(size.width / 2f, size.height * 0.45f), radius = maxOf(size.width, size.height) * 0.78f
+                )
+            )
         }
     }
 }
