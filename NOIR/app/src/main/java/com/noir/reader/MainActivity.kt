@@ -2093,7 +2093,7 @@ private fun DiscoveryCoverTile(
         else -> 0.62f
     }
     val coverShape = RoundedCornerShape(if (compact) 14.dp else 20.dp)
-    Column(Modifier.fillMaxWidth().noirPressScale(onClick)) {
+    Column(Modifier.fillMaxWidth().noirPressScale(onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(imageRatio).clip(coverShape)
             .background(Color(0xFF1C1A21))
             .drawWithContent {
@@ -2744,7 +2744,7 @@ private fun CoverProgressOverlay(progress: Float, modifier: Modifier = Modifier)
 private fun CoverTile(series: Series, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().animateContentSize(tween(220))
         .clip(RoundedCornerShape(19.dp)).background(Color(0xFF121116))
-        .noirPressScale(onClick).padding(bottom = 11.dp)) {
+        .noirPressScale(onClick = onClick).padding(bottom = 11.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(0.66f).clip(RoundedCornerShape(17.dp)).background(Color(0xFF1C1A21))) {
             SeriesCover(series, Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x18000000)))))
